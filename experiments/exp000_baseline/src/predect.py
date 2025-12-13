@@ -1,8 +1,9 @@
 """submission用推論スクリプト"""
 
+import numpy as np
 import pandas as pd
 import torch
-import torch.nn as nn
+import torch.nn.functional as F
 import torch.utils.data
 import tqdm
 from src.datasets import create_dataloader
@@ -28,68 +29,104 @@ def predict(
     return predictions
 
 
-def inference_main():
-    cfg = Config()
+@torch.no_grad()
+def predict_proba(
+    model: torch.nn.Module,
+    loader: torch.utils.data.DataLoader,
+    device: str,
+) -> np.ndarray:
+    """予測確率を生成"""
+    model.eval()
+    all_probas = []
 
+    for batch in tqdm(loader, desc="予測確率"):
+        images = batch["image"].to(device)
+        outputs = model(images)
+        probas = F.softmax(outputs, dim=1)
+        all_probas.append(probas.cpu().numpy())
+
+    return np.vstack(all_probas)
+
+
+def inference_main(cfg, LOGGER):
     # テストデータ読み込み
-    test_side = pd.read_csv(cfg.data_dir / "test_meta.csv")
-    test_top = pd.read_csv(cfg.data_dir / "test_top_meta.csv")
+    test_side = pd.read_csv(cfg.env.input_dir / "test_meta.csv")
+    test_top = pd.read_csv(cfg.env.input_dir / "test_top_meta.csv")
 
-    print(f"テストsideサンプル数: {len(test_side)}")
-    print(f"テストtopサンプル数: {len(test_top)}")
+    LOGGER.info(f"Test side samples: {len(test_side)}")
+    LOGGER.info(f"Test top samples: {len(test_top)}")
 
     # モデル作成と重み読み込み
-    model = create_model(cfg.model_name, cfg.num_classes, pretrained=False)
-    model_path = cfg.output_dir / "best_model.pth"
+    model_paths = [
+        cfg.env.exp_output_dir / f"best_model_{fold}.pth" for fold in cfg.exp.folds
+    ]
 
-    if not model_path.exists():
-        print(f"モデルが見つかりません: {model_path}")
-        print("先にtrain.pyを実行してください!")
-        return
-
-    model.load_state_dict(
-        torch.load(model_path, map_location=cfg.device, weights_only=True)
-    )
-    model = model.to(cfg.device)
-    print(f"モデルを読み込みました: {model_path}")
+    if not all(model_path.exists() for model_path in model_paths):
+        LOGGER.error("Models not found")
+        LOGGER.error("Please run train.py first!")
+        exit(1)
+    models = []
+    for model_path in model_paths:
+        model = create_model(cfg.exp.model_name, cfg.exp.num_classes, pretrained=False)
+        model.load_state_dict(
+            torch.load(model_path, map_location=cfg.exp.device, weights_only=True)
+        )
+        model.eval()
+        model = model.to(cfg.exp.device)
+        models.append(model)
+    LOGGER.info(f"Models loaded: {model_paths}")
 
     # データローダー作成
     test_side_loader = create_dataloader(
         test_side,
-        cfg.image_dir,
-        cfg.img_size,
-        cfg.batch_size,
-        cfg.num_workers,
+        cfg.env.image_dir,
+        cfg.exp.img_size,
+        cfg.exp.batch_size,
+        cfg.exp.num_workers,
         is_train=False,
         is_test=True,
     )
     test_top_loader = create_dataloader(
         test_top,
-        cfg.image_dir,
-        cfg.img_size,
-        cfg.batch_size,
-        cfg.num_workers,
+        cfg.env.image_dir,
+        cfg.exp.img_size,
+        cfg.exp.batch_size,
+        cfg.exp.num_workers,
         is_train=False,
         is_test=True,
     )
 
-    # 予測
-    preds_side = predict(model, test_side_loader, cfg.device)
-    preds_top = predict(model, test_top_loader, cfg.device)
+    # 予測（各foldの確率を累積して平均を取る）
+    all_probas_side = []
+    all_probas_top = []
+    for fold_idx, model in enumerate(models):
+        LOGGER.info(f"Predicting with fold {fold_idx + 1}/{len(models)}")
+        probas_side = predict_proba(model, test_side_loader, cfg.exp.device)
+        probas_top = predict_proba(model, test_top_loader, cfg.exp.device)
+        all_probas_side.append(probas_side)
+        all_probas_top.append(probas_top)
 
-    print(f"side予測数: {len(preds_side)}")
-    print(f"top予測数: {len(preds_top)}")
+    # 各foldの確率の平均を取る
+    avg_probas_side = np.mean(all_probas_side, axis=0)
+    avg_probas_top = np.mean(all_probas_top, axis=0)
+
+    # 最も確率の高いクラスを予測として選ぶ
+    preds_side = np.argmax(avg_probas_side, axis=1).tolist()
+    preds_top = np.argmax(avg_probas_top, axis=1).tolist()
+
+    LOGGER.debug(f"side predictions: {len(preds_side)}")
+    LOGGER.debug(f"top predictions: {len(preds_top)}")
 
     # submission作成（sample_submissionに従いsideのみ）
     submission = pd.DataFrame({"label_id": preds_side})
-    submission_path = cfg.output_dir / "submission.csv"
+    submission_path = cfg.env.exp_output_dir / "submission.csv"
     submission.to_csv(submission_path, index=False)
-    print(f"submissionを保存: {submission_path}")
+    LOGGER.info(f"submission saved: {submission_path}")
 
     # 全予測も保存
     full_submission = pd.DataFrame({"label_id": preds_side + preds_top})
-    full_submission.to_csv(cfg.output_dir / "submission_full.csv", index=False)
+    full_submission.to_csv(cfg.env.exp_output_dir / "submission_full.csv", index=False)
 
     # 予測分布を表示
-    print("\n予測分布 (side):")
-    print(pd.Series(preds_side).value_counts().sort_index())
+    LOGGER.info("\nPrediction distribution (side):")
+    LOGGER.info(pd.Series(preds_side).value_counts().sort_index())
