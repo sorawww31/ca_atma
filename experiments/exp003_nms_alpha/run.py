@@ -90,6 +90,7 @@ def main(
                 output_dir=cfg.exp.crop_dir / "train",
                 LOGGER=LOGGER,
                 num_workers=cfg.exp.num_workers,
+                iou_thr=cfg.exp.nms_iou_thr,
             )
         train_main(cfg, LOGGER)
     else:

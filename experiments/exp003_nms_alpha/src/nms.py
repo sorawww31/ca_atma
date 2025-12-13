@@ -70,6 +70,8 @@ def apply_nms_per_frame(df, iou_thr=0.8):
         IoU閾値（例: 0.45）
     return: NMS後のDataFrame
     """
+    if iou_thr >= 1:
+        return df
     keep_indices = []
 
     # frame ごとにNMSを適用

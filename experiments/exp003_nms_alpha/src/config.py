@@ -39,3 +39,5 @@ class ExpConfig:
     wandb_project_name: str = os.getenv("COMPETITION")
     use_wandb: bool = False
     only_predict: bool = False
+
+    nms_iou_thr: float = 0.8

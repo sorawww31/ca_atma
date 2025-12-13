@@ -59,6 +59,7 @@ def preprocess_crops(
     LOGGER,
     padding_ratio: float = 0.1,
     num_workers: int = None,
+    iou_thr: float = 0.8,
 ):
     """全バウンディングボックスを事前クロップして保存"""
     if num_workers is None:
@@ -67,7 +68,7 @@ def preprocess_crops(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     df = pd.read_csv(csv_path)
-    df = apply_nms_per_frame(df, iou_thr=0.8)
+    df = apply_nms_per_frame(df, iou_thr=iou_thr)
     LOGGER.info(f"{len(df)} samples are being processed with {num_workers} workers...")
 
     # 並列処理用の引数を準備
