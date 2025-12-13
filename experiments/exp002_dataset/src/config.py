@@ -11,7 +11,6 @@ load_dotenv()
 class ExpConfig:
     image_dir: Path = Path("")
     crop_dir: Path = Path("")
-    test_crop_dir: Path = Path("")
     use_crops: bool = True  # 事前クロップ済み画像を使用（高速化）
     # モデル設定
     model_name: str = "resnet18"

@@ -58,7 +58,6 @@ def init_directories(cfg: Config):
 
     cfg.exp.image_dir = cfg.env.input_dir / "images"
     cfg.exp.crop_dir = cfg.env.input_dir / "train_crops"
-    cfg.exp.test_crop_dir = cfg.env.input_dir / "crops"
     return cfg
 
 
@@ -82,27 +81,16 @@ def main(
         config=OmegaConf.to_container(cfg.exp, resolve=True),
         mode="disabled" if cfg.exp.debug or not cfg.exp.use_wandb else "online",
     )
-    if cfg.exp.use_crops and not cfg.exp.crop_dir.exists():
-        preprocess_crops(
-            csv_path=cfg.env.input_dir / "train_meta.csv",
-            image_dir=cfg.exp.image_dir,
-            output_dir=cfg.exp.crop_dir / "train",
-            LOGGER=LOGGER,
-            num_workers=cfg.exp.num_workers,
-        )
 
-        # テストデータが存在する場合は処理
-        test_csv = cfg.env.input_dir / "test_meta.csv"
-        if test_csv.exists():
+    if not cfg.exp.only_predict:
+        if cfg.exp.use_crops and not cfg.exp.crop_dir.exists():
             preprocess_crops(
-                csv_path=test_csv,
+                csv_path=cfg.env.input_dir / "train_meta.csv",
                 image_dir=cfg.exp.image_dir,
-                output_dir=cfg.exp.crop_dir / "test",
+                output_dir=cfg.exp.crop_dir / "train",
                 LOGGER=LOGGER,
                 num_workers=cfg.exp.num_workers,
             )
-
-    if not cfg.exp.only_predict:
         train_main(cfg, LOGGER)
     else:
         LOGGER.info("Only predict mode is enabled")

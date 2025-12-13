@@ -51,21 +51,16 @@ def predict_proba(
 
 def inference_main(cfg, LOGGER):
     # テストデータ読み込み
-    test_side = pd.read_csv(cfg.env.input_dir / "test_meta.csv")
-    test_top = pd.read_csv(cfg.env.input_dir / "test_top_meta.csv")
-
-    LOGGER.info(f"Test side samples: {len(test_side)}")
-    LOGGER.info(f"Test top samples: {len(test_top)}")
+    test_df = pd.read_csv(cfg.env.input_dir / "test_meta.csv")
+    LOGGER.info(f"Test samples: {len(test_df)}")
 
     # モデル作成と重み読み込み
-    model_paths = [
-        cfg.env.exp_output_dir / f"best_model_{fold}.pth" for fold in cfg.exp.folds
-    ]
     model_paths = list(cfg.env.exp_output_dir.glob("*.pth"))
     if not model_paths:
         LOGGER.error("Models not found")
         LOGGER.error("Please run train.py first!")
-        exit(1)
+        raise ValueError("Models not found")
+
     models = []
     for model_path in model_paths:
         model = create_model(cfg.exp.model_name, cfg.exp.num_classes, pretrained=False)
@@ -75,59 +70,43 @@ def inference_main(cfg, LOGGER):
         model.eval()
         model = model.to(cfg.exp.device)
         models.append(model)
-        LOGGER.info(f"Model loaded: {model_path}")
+        LOGGER.info(f"Model loaded: {model_path.name}")
 
     # データローダー作成
     test_side_loader = create_dataloader(
-        test_side,
-        cfg.exp.image_dir,
+        test_df,
+        cfg.env.input_dir,
         cfg.exp.img_size,
         cfg.exp.batch_size,
         cfg.exp.num_workers,
         is_train=False,
         is_test=True,
-    )
-    test_top_loader = create_dataloader(
-        test_top,
-        cfg.exp.image_dir,
-        cfg.exp.img_size,
-        cfg.exp.batch_size,
-        cfg.exp.num_workers,
-        is_train=False,
-        is_test=True,
+        is_predict=True,
     )
 
     # 予測（各foldの確率を累積して平均を取る）
-    all_probas_side = []
-    all_probas_top = []
+    all_probas = []
     for i, model in enumerate(models):
         LOGGER.info(f"Predicting with model {i + 1}/{len(models)}")
         probas_side = predict_proba(model, test_side_loader, cfg.exp.device)
-        probas_top = predict_proba(model, test_top_loader, cfg.exp.device)
-        all_probas_side.append(probas_side)
-        all_probas_top.append(probas_top)
+        all_probas.append(probas_side)
 
     # 各foldの確率の平均を取る
-    avg_probas_side = np.mean(all_probas_side, axis=0)
-    avg_probas_top = np.mean(all_probas_top, axis=0)
+    avg_probas = np.mean(all_probas, axis=0)
 
     # 最も確率の高いクラスを予測として選ぶ
-    preds_side = np.argmax(avg_probas_side, axis=1).tolist()
-    preds_top = np.argmax(avg_probas_top, axis=1).tolist()
+    preds = np.argmax(avg_probas, axis=1).tolist()
 
-    LOGGER.debug(f"side predictions: {len(preds_side)}")
-    LOGGER.debug(f"top predictions: {len(preds_top)}")
+    LOGGER.debug(f"predictions: {len(preds)}")
 
     # submission作成（sample_submissionに従いsideのみ）
-    submission = pd.DataFrame({"label_id": preds_side})
+    submission = pd.DataFrame({"label_id": preds})
     submission_path = cfg.env.exp_output_dir / "submission.csv"
     submission.to_csv(submission_path, index=False)
     LOGGER.info(f"submission saved: {submission_path}")
-
-    # 全予測も保存
-    full_submission = pd.DataFrame({"label_id": preds_side + preds_top})
-    full_submission.to_csv(cfg.env.exp_output_dir / "submission_full.csv", index=False)
-
     # 予測分布を表示
-    LOGGER.info("\nPrediction distribution (side):")
-    LOGGER.info(pd.Series(preds_side).value_counts().sort_index())
+    LOGGER.info("Prediction distribution (side):")
+    LOGGER.info(pd.Series(preds).value_counts().sort_index())
+
+    if len(submission) != len(test_df):
+        raise ValueError("Submission length does not match test data length")
