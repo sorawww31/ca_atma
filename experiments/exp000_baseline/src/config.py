@@ -1,23 +1,39 @@
+import os
 from dataclasses import dataclass, field
 
 
-# LightGBMのパラメータを定義
 @dataclass
-class LgbmParams:
-    objective: str = "binary"
-    metric: str = "auc"
-    n_estimators: int = 1000
-    learning_rate: float = 0.05
-    num_leaves: int = 31
-    max_depth: int = -1
-    colsample_bytree: float = 0.8
-    subsample: float = 0.8
-    reg_alpha: float = 0.1
-    reg_lambda: float = 0.1
-    verbose: int = -1
+class ExpConfig:
+    # パス設定
+    data_dir: str = "/kaggle/input/atmacup22"
+    image_dir: str = "/kaggle/input/atmacup22/images"
+    crop_dir: str = "/kaggle/dataset/crops"  # 事前クロップ済み画像
+    output_dir: str = "/kaggle/output"
+    use_crops: bool = True  # 事前クロップ済み画像を使用（高速化）
 
+    # モデル設定
+    model_name: str = "resnet18"
+    num_classes: int = 11  # label_id 0-10
+    pretrained: bool = True
+    img_size: int = 224
 
-@dataclass
-class LgbmConfig:
-    params: LgbmParams = field(default_factory=LgbmParams)
-    early_stopping_rounds: int = 50
+    # 学習設定
+    batch_size: int = 128
+    num_workers: int = 8
+    epochs: int = 20
+    lr: float = 1e-3
+    weight_decay: float = 1e-4
+
+    # 検証設定
+    val_ratio: float = 0.2
+    seed: int = 42
+
+    # デバイス
+    device: str = "cuda"
+
+    debug: bool = False
+    seed: int = 42
+    folds: list = field(default_factory=lambda: [0, 1, 2, 3, 4])
+    n_splits: int = 5
+    wandb_project_name: str = os.getenv("COMPETITION")
+    use_wandb: bool = True

@@ -10,6 +10,6 @@ load_dotenv()
 
 @dataclass
 class EnvConfig:
-    input_dir: Optional[str | Path] = os.getenv("INPUT_DIR")
-    output_dir: Optional[str | Path] = os.getenv("OUTPUT_DIR")
-    exp_output_dir: Optional[str | Path] = os.getenv("EXP_OUTPUT_DIR")
+    input_dir: Optional[str | Path] = Path(os.getenv("INPUT_DIR"))
+    output_dir: Optional[str | Path] = Path(os.getenv("OUTPUT_DIR"))
+    exp_output_dir: Optional[str | Path] = Path(os.getenv("EXP_OUTPUT_DIR"))
