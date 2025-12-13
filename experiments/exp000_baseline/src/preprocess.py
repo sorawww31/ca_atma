@@ -17,13 +17,14 @@ def get_image_path(row: pd.Series, image_dir: Path) -> Path:
 
 def process_single_crop(args: tuple) -> tuple[int, bool]:
     """単一クロップを処理。(idx, success)を返す"""
-    idx, row, image_dir, output_dir, padding_ratio = args
+    idx, row, image_dir, output_dir, padding_ratio, LOGGER = args
 
     try:
         img_path = get_image_path(row, image_dir)
         img = cv2.imread(str(img_path))
 
         if img is None:
+            LOGGER.error(f"Image not found: {img_path}")
             return idx, False
 
         # パディング付きでbboxを取得
@@ -46,7 +47,7 @@ def process_single_crop(args: tuple) -> tuple[int, bool]:
 
         return idx, True
     except Exception as e:
-        print(f"idx {idx} の処理中にエラー: {e}")
+        LOGGER.error(f"idx {idx} processing error: {e}")
         return idx, False
 
 
@@ -54,6 +55,7 @@ def preprocess_crops(
     csv_path: Path,
     image_dir: Path,
     output_dir: Path,
+    LOGGER,
     padding_ratio: float = 0.1,
     num_workers: int = None,
 ):
@@ -64,11 +66,19 @@ def preprocess_crops(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     df = pd.read_csv(csv_path)
-    print(f"{len(df)} サンプルを {num_workers} ワーカーで処理中...")
+    LOGGER.info(f"{len(df)} samples are being processed with {num_workers} workers...")
 
     # 並列処理用の引数を準備
     args_list = [
-        (idx, row, image_dir, output_dir, padding_ratio) for idx, row in df.iterrows()
+        (
+            idx,
+            row,
+            image_dir,
+            output_dir,
+            padding_ratio,
+            LOGGER,
+        )
+        for idx, row in df.iterrows()
     ]
 
     # 並列処理
@@ -89,6 +99,6 @@ def preprocess_crops(
             else:
                 failed_indices.append(idx)
 
-    print(f"完了: {success_count}/{len(df)} クロップを保存")
+    LOGGER.info(f"Completed: {success_count}/{len(df)} crops saved")
     if failed_indices:
-        print(f"失敗したインデックス: {failed_indices[:10]}...")
+        LOGGER.warning(f"Failed indices: {failed_indices[:10]}...")
