@@ -10,7 +10,8 @@ from hydra.core.config_store import ConfigStore
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import OmegaConf
 from src.config import ExpConfig
-from src.train import train
+from src.preprocess import preprocess_crops
+from src.train import train_main
 
 from utils.env import EnvConfig
 from utils.logger import get_logger
@@ -45,7 +46,9 @@ def log_config(cfg: Config) -> None:
     LOGGER.info("Config: %s", cfg)
 
 
-def init_output_dir(cfg: Config) -> Path:
+def init_directories(cfg: Config) -> Path:
+    cfg.env.input_dir = cfg.env.input_dir / "atmacup22"
+    LOGGER.info(f"Input directory: {cfg.env.input_dir}")
     this_file_path = Path(__file__).resolve()
     cfg.env.output_dir = this_file_path.parent / "output"
     cfg.env.exp_output_dir = cfg.env.output_dir / HydraConfig.get().runtime.choices.exp
@@ -56,13 +59,9 @@ def init_output_dir(cfg: Config) -> Path:
 
     cfg.env.image_dir = cfg.env.input_dir / "images"
     cfg.env.crop_dir = cfg.env.input_dir / "crops"
-    os.makedirs(cfg.env.image_dir, exist_ok=True)
-    os.makedirs(cfg.env.crop_dir, exist_ok=True)
 
     LOGGER.info(f"Image directory: {cfg.env.image_dir}")
     LOGGER.info(f"Crop directory: {cfg.env.crop_dir}")
-
-    return output_dir
 
 
 @hydra.main(version_base=None, config_path=".", config_name="config")
@@ -73,11 +72,11 @@ def main(
 
     exp_name = f"{Path(sys.argv[0]).parent.name}/{HydraConfig.get().runtime.choices.exp}"  # e.g. 000_sample/default
 
-    output_dir = init_output_dir(cfg)
+    cfg = init_directories(cfg)
+    output_dir = cfg.env.exp_output_dir
 
     global LOGGER
     LOGGER = get_logger(__name__, output_dir)
-    LOGGER.info("Start")
 
     log_config(cfg)
 
@@ -88,6 +87,22 @@ def main(
         config=OmegaConf.to_container(cfg.exp, resolve=True),
         mode="disabled" if cfg.exp.debug else "online",
     )
+    if cfg.exp.use_crops and not cfg.env.crop_dir.exists():
+        preprocess_crops(
+            csv_path=cfg.env.input_dir / "train_meta.csv",
+            image_dir=cfg.env.image_dir,
+            output_dir=cfg.env.crop_dir / "train",
+        )
+
+        # テストデータが存在する場合は処理
+        test_csv = cfg.env.input_dir / "test_meta.csv"
+        if test_csv.exists():
+            preprocess_crops(
+                csv_path=test_csv,
+                image_dir=cfg.env.image_dir,
+                output_dir=cfg.env.crop_dir / "test",
+            )
+    train_main(cfg, LOGGER)
 
 
 if __name__ == "__main__":
