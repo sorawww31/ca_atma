@@ -1,9 +1,16 @@
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv()
 
 
 @dataclass
 class ExpConfig:
+    image_dir: Path = Path("")
+    crop_dir: Path = Path("")
     use_crops: bool = True  # 事前クロップ済み画像を使用（高速化）
     # モデル設定
     model_name: str = "resnet18"
@@ -30,4 +37,5 @@ class ExpConfig:
     folds: list = field(default_factory=lambda: [0, 1, 2, 3, 4])
     n_splits: int = 5
     wandb_project_name: str = os.getenv("COMPETITION")
-    use_wandb: bool = True
+    use_wandb: bool = False
+    only_predict: bool = False

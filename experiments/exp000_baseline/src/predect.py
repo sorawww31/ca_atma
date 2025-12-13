@@ -1,11 +1,12 @@
 """submission用推論スクリプト"""
 
+import pathlib
+
 import numpy as np
 import pandas as pd
 import torch
 import torch.nn.functional as F
 import torch.utils.data
-import tqdm
 from src.datasets import create_dataloader
 from src.models import create_model
 
@@ -20,7 +21,7 @@ def predict(
     model.eval()
     predictions = []
 
-    for batch in tqdm(loader, desc="予測"):
+    for batch in loader:
         images = batch["image"].to(device)
         outputs = model(images)
         _, preds = outputs.max(1)
@@ -39,7 +40,7 @@ def predict_proba(
     model.eval()
     all_probas = []
 
-    for batch in tqdm(loader, desc="予測確率"):
+    for batch in loader:
         images = batch["image"].to(device)
         outputs = model(images)
         probas = F.softmax(outputs, dim=1)
@@ -60,7 +61,7 @@ def inference_main(cfg, LOGGER):
     model_paths = [
         cfg.env.exp_output_dir / f"best_model_{fold}.pth" for fold in cfg.exp.folds
     ]
-
+    model_paths = list(cfg.env.exp_output_dir.glob("*.pth"))
     if not all(model_path.exists() for model_path in model_paths):
         LOGGER.error("Models not found")
         LOGGER.error("Please run train.py first!")
@@ -74,12 +75,12 @@ def inference_main(cfg, LOGGER):
         model.eval()
         model = model.to(cfg.exp.device)
         models.append(model)
-    LOGGER.info(f"Models loaded: {model_paths}")
+        LOGGER.info(f"Model loaded: {model_path}")
 
     # データローダー作成
     test_side_loader = create_dataloader(
         test_side,
-        cfg.env.image_dir,
+        cfg.exp.image_dir,
         cfg.exp.img_size,
         cfg.exp.batch_size,
         cfg.exp.num_workers,
@@ -88,7 +89,7 @@ def inference_main(cfg, LOGGER):
     )
     test_top_loader = create_dataloader(
         test_top,
-        cfg.env.image_dir,
+        cfg.exp.image_dir,
         cfg.exp.img_size,
         cfg.exp.batch_size,
         cfg.exp.num_workers,
@@ -99,8 +100,8 @@ def inference_main(cfg, LOGGER):
     # 予測（各foldの確率を累積して平均を取る）
     all_probas_side = []
     all_probas_top = []
-    for fold_idx, model in enumerate(models):
-        LOGGER.info(f"Predicting with fold {fold_idx + 1}/{len(models)}")
+    for i, model in enumerate(models):
+        LOGGER.info(f"Predicting with model {i + 1}/{len(models)}")
         probas_side = predict_proba(model, test_side_loader, cfg.exp.device)
         probas_top = predict_proba(model, test_top_loader, cfg.exp.device)
         all_probas_side.append(probas_side)

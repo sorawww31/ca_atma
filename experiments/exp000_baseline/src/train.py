@@ -8,11 +8,12 @@ import pandas as pd
 import torch
 import torch.nn as nn
 import torch.utils.data
-import tqdm
-import wandb
+from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets import create_dataloader
 from src.models import create_model
+
+import wandb
 
 
 def train_one_epoch(
@@ -49,14 +50,16 @@ def validate(
     loader: torch.utils.data.DataLoader,
     criterion: nn.Module,
     device: str,
-) -> tuple[float, float]:
+) -> tuple[float, float, float]:
     """モデルの検証"""
     model.eval()
     total_loss = 0.0
     correct = 0
     num_samples = 0
+    all_preds = []
+    all_labels = []
 
-    for batch in tqdm(loader, desc="検証"):
+    for batch in loader:
         images = batch["image"].to(device)
         labels = batch["label"].to(device)
 
@@ -68,7 +71,13 @@ def validate(
         correct += (preds == labels).sum().item()
         num_samples += images.size(0)
 
-    return total_loss / num_samples, correct / num_samples
+        all_preds.extend(preds.cpu().numpy())
+        all_labels.extend(labels.cpu().numpy())
+
+    accuracy = correct / num_samples
+    macro_f1 = f1_score(all_labels, all_preds, average="macro")
+
+    return total_loss / num_samples, accuracy, macro_f1
 
 
 def set_seed(seed: int = 42) -> None:
@@ -104,14 +113,27 @@ def train_main(cfg, LOGGER):
         train_data = train_df.iloc[train_idx]
         val_data = train_df.iloc[val_idx]
 
-        LOGGER.info(f"[Fold {fold + 1}] Train: {len(train_data)}, Val: {len(val_data)}")
-        LOGGER.debug(f"検証quarters: {val_data['quarter'].unique()}")
+        # train_main関数内のループにて
+        train_labels_set = set(train_data["label_id"].unique())
+        val_labels_set = set(val_data["label_id"].unique())
+
+        # 検証データの選手が、ちゃんと学習データに含まれているか確認
+        unseen_players = val_labels_set - train_labels_set
+        if unseen_players:
+            LOGGER.warning(
+                f"注意: 学習データに含まれない選手が検証データに {len(unseen_players)} 人います。"
+            )
+            # これが多いと、F1スコアの上限が下がります
+        LOGGER.info(
+            f"[Fold {fold + 1}] Train: {len(train_data)}, Validation: {len(val_data)}"
+        )
+        LOGGER.debug(f"Validation quarters: {val_data['quarter'].unique()}")
 
         # データローダー作成
-        crop_dir = cfg.env.crop_dir / "train" if cfg.exp.use_crops else None
+        crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None
         train_loader = create_dataloader(
             train_data,
-            cfg.env.image_dir,
+            cfg.exp.image_dir,
             cfg.exp.img_size,
             cfg.exp.batch_size,
             cfg.exp.num_workers,
@@ -120,7 +142,7 @@ def train_main(cfg, LOGGER):
         )
         val_loader = create_dataloader(
             val_data,
-            cfg.env.image_dir,
+            cfg.exp.image_dir,
             cfg.exp.img_size,
             cfg.exp.batch_size,
             cfg.exp.num_workers,
@@ -133,7 +155,7 @@ def train_main(cfg, LOGGER):
             cfg.exp.model_name, cfg.exp.num_classes, cfg.exp.pretrained
         )
         model = model.to(cfg.exp.device)
-        LOGGER.info(f"モデル: {cfg.exp.model_name}")
+        LOGGER.info(f"Using model: {cfg.exp.model_name}")
 
         # 損失関数とオプティマイザ
         criterion = nn.CrossEntropyLoss()
@@ -146,34 +168,40 @@ def train_main(cfg, LOGGER):
 
         # 学習ループ
         best_acc = 0.0
+        best_f1 = 0.0
         for epoch in range(cfg.exp.epochs):
             train_loss = train_one_epoch(
                 model, train_loader, criterion, optimizer, cfg.exp.device
             )
-            val_loss, val_acc = validate(model, val_loader, criterion, cfg.exp.device)
+            val_loss, val_acc, val_f1 = validate(
+                model, val_loader, criterion, cfg.exp.device
+            )
             scheduler.step()
             wandb_log = {
                 "val_acc": val_acc,
+                "val_f1": val_f1,
                 "val_loss": val_loss,
                 "train_loss": train_loss,
                 "lr": optimizer.param_groups[0]["lr"],
             }
             wandb.log(wandb_log)
-            if epoch % 10 == 0:
-                LOGGER.info(
-                    f"[Epoch {epoch + 1}] Train Loss: {train_loss:.4f}, Val Loss: {val_loss:.4f}, Val Acc: {val_acc:.4f}"
-                )
+            LOGGER.info(
+                f"[Epoch {epoch}] Train Loss: {train_loss:.4f}, Val Loss: {val_loss:.4f}, Val Acc: {val_acc:.4f}, Val F1: {val_f1:.4f}"
+            )
 
-            if val_acc > best_acc:
+            if val_f1 > best_f1:
                 best_acc = val_acc
-                torch.save(
-                    model.state_dict(),
-                    cfg.env.exp_output_dir / f"best_model_{fold}.pth",
-                )
-                LOGGER.info(
-                    f"[Fold {fold + 1} Epoch {epoch + 1}] Best model saved! Acc: {best_acc:.4f}"
-                )
+                best_f1 = val_f1
+                best_model = model
+                best_epoch = epoch
+        torch.save(
+            best_model.state_dict(),
+            cfg.env.exp_output_dir / f"best_model_{fold}.pth",
+        )
+        LOGGER.info(
+            f"[Fold {fold + 1} Epoch {best_epoch}] Best model saved! Acc: {best_acc:.4f}, F1: {best_f1:.4f}"
+        )
 
         LOGGER.info(
-            f"\n[Fold {fold + 1}] Training completed. Best accuracy: {best_acc:.4f}"
+            f"[Fold {fold + 1}] Training completed. Best accuracy: {best_acc:.4f}, Best F1: {best_f1:.4f}"
         )
