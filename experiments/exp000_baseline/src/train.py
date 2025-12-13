@@ -1,12 +1,16 @@
 """選手再識別の学習スクリプト"""
 
+import os
+import random
+
+import numpy as np
 import pandas as pd
 import torch
 import torch.nn as nn
 import torch.utils.data
 import tqdm
+import wandb
 from sklearn.model_selection import StratifiedGroupKFold
-from src.config import Config
 from src.datasets import create_dataloader
 from src.models import create_model
 
@@ -23,8 +27,7 @@ def train_one_epoch(
     total_loss = 0.0
     num_samples = 0
 
-    pbar = tqdm(loader, desc="学習")
-    for batch in pbar:
+    for batch in loader:
         images = batch["image"].to(device)
         labels = batch["label"].to(device)
 
@@ -36,7 +39,6 @@ def train_one_epoch(
 
         total_loss += loss.item() * images.size(0)
         num_samples += images.size(0)
-        pbar.set_postfix({"loss": total_loss / num_samples})
 
     return total_loss / num_samples
 
@@ -69,82 +71,109 @@ def validate(
     return total_loss / num_samples, correct / num_samples
 
 
-def train_main():
-    cfg = Config()
-    print(f"設定: {cfg}")
+def set_seed(seed: int = 42) -> None:
+    """
+    乱数シードを設定する
 
+    Args:
+        seed: シード値（デフォルト: 42）
+    """
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    os.environ["PYTHONHASHSEED"] = str(seed)
+
+
+def train_main(cfg, LOGGER):
     # シード設定
-    torch.manual_seed(cfg.seed)
+    set_seed(cfg.exp.seed)
 
     # データ読み込み
-    train_df = pd.read_csv(cfg.data_dir / "train_meta.csv")
-    print(f"学習サンプル数: {len(train_df)}")
+    train_df = pd.read_csv(cfg.env.input_dir / "train_meta.csv")
+    LOGGER.debug(f"Train samples: {len(train_df)}")
 
     # quarterでグループ分割（データリーケージ防止のためゲーム単位で分割）
     train_df["group"] = train_df["quarter"]
-    sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=cfg.seed)
+    sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=cfg.exp.seed)
 
     # 最初のfoldを検証用に使用
-    train_idx, val_idx = next(
+    for fold, (train_idx, val_idx) in enumerate(
         sgkf.split(train_df, train_df["label_id"], train_df["group"])
-    )
-    train_data = train_df.iloc[train_idx]
-    val_data = train_df.iloc[val_idx]
+    ):
+        train_data = train_df.iloc[train_idx]
+        val_data = train_df.iloc[val_idx]
 
-    print(f"学習: {len(train_data)}, 検証: {len(val_data)}")
-    print(f"検証quarters: {val_data['quarter'].unique()}")
+        LOGGER.info(f"[Fold {fold + 1}] Train: {len(train_data)}, Val: {len(val_data)}")
+        LOGGER.debug(f"検証quarters: {val_data['quarter'].unique()}")
 
-    # データローダー作成
-    crop_dir = cfg.crop_dir / "train" if cfg.use_crops else None
-    train_loader = create_dataloader(
-        train_data,
-        cfg.image_dir,
-        cfg.img_size,
-        cfg.batch_size,
-        cfg.num_workers,
-        is_train=True,
-        crop_dir=crop_dir,
-    )
-    val_loader = create_dataloader(
-        val_data,
-        cfg.image_dir,
-        cfg.img_size,
-        cfg.batch_size,
-        cfg.num_workers,
-        is_train=False,
-        crop_dir=crop_dir,
-    )
-
-    # モデル作成
-    model = create_model(cfg.model_name, cfg.num_classes, cfg.pretrained)
-    model = model.to(cfg.device)
-    print(f"モデル: {cfg.model_name}")
-
-    # 損失関数とオプティマイザ
-    criterion = nn.CrossEntropyLoss()
-    optimizer = torch.optim.AdamW(
-        model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay
-    )
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=cfg.epochs)
-
-    # 学習ループ
-    best_acc = 0.0
-    for epoch in range(cfg.epochs):
-        print(f"\nエポック {epoch + 1}/{cfg.epochs}")
-
-        train_loss = train_one_epoch(
-            model, train_loader, criterion, optimizer, cfg.device
+        # データローダー作成
+        crop_dir = cfg.env.crop_dir / "train" if cfg.exp.use_crops else None
+        train_loader = create_dataloader(
+            train_data,
+            cfg.env.image_dir,
+            cfg.exp.img_size,
+            cfg.exp.batch_size,
+            cfg.exp.num_workers,
+            is_train=True,
+            crop_dir=crop_dir,
         )
-        val_loss, val_acc = validate(model, val_loader, criterion, cfg.device)
-        scheduler.step()
-
-        print(
-            f"学習Loss: {train_loss:.4f}, 検証Loss: {val_loss:.4f}, 検証Acc: {val_acc:.4f}"
+        val_loader = create_dataloader(
+            val_data,
+            cfg.env.image_dir,
+            cfg.exp.img_size,
+            cfg.exp.batch_size,
+            cfg.exp.num_workers,
+            is_train=False,
+            crop_dir=crop_dir,
         )
 
-        if val_acc > best_acc:
-            best_acc = val_acc
-            torch.save(model.state_dict(), cfg.output_dir / "best_model.pth")
-            print(f"ベストモデルを保存! Acc: {best_acc:.4f}")
+        # モデル作成
+        model = create_model(
+            cfg.exp.model_name, cfg.exp.num_classes, cfg.exp.pretrained
+        )
+        model = model.to(cfg.exp.device)
+        LOGGER.info(f"モデル: {cfg.exp.model_name}")
 
-    print(f"\n学習完了。ベスト精度: {best_acc:.4f}")
+        # 損失関数とオプティマイザ
+        criterion = nn.CrossEntropyLoss()
+        optimizer = torch.optim.AdamW(
+            model.parameters(), lr=cfg.exp.lr, weight_decay=cfg.exp.weight_decay
+        )
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            optimizer, T_max=cfg.exp.epochs
+        )
+
+        # 学習ループ
+        best_acc = 0.0
+        for epoch in range(cfg.exp.epochs):
+            train_loss = train_one_epoch(
+                model, train_loader, criterion, optimizer, cfg.exp.device
+            )
+            val_loss, val_acc = validate(model, val_loader, criterion, cfg.exp.device)
+            scheduler.step()
+            wandb_log = {
+                "val_acc": val_acc,
+                "val_loss": val_loss,
+                "train_loss": train_loss,
+                "lr": optimizer.param_groups[0]["lr"],
+            }
+            wandb.log(wandb_log)
+            if epoch % 10 == 0:
+                LOGGER.info(
+                    f"[Epoch {epoch + 1}] Train Loss: {train_loss:.4f}, Val Loss: {val_loss:.4f}, Val Acc: {val_acc:.4f}"
+                )
+
+            if val_acc > best_acc:
+                best_acc = val_acc
+                torch.save(
+                    model.state_dict(),
+                    cfg.env.exp_output_dir / f"best_model_{fold}.pth",
+                )
+                LOGGER.info(
+                    f"[Fold {fold + 1} Epoch {epoch + 1}] Best model saved! Acc: {best_acc:.4f}"
+                )
+
+        LOGGER.info(
+            f"\n[Fold {fold + 1}] Training completed. Best accuracy: {best_acc:.4f}"
+        )
