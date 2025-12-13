@@ -57,7 +57,8 @@ def init_directories(cfg: Config):
     os.makedirs(output_dir, exist_ok=True)
 
     cfg.exp.image_dir = cfg.env.input_dir / "images"
-    cfg.exp.crop_dir = cfg.env.input_dir / "crops"
+    cfg.exp.crop_dir = cfg.env.input_dir / "train_crops"
+    cfg.exp.test_crop_dir = cfg.env.input_dir / "crops"
     return cfg
 
 
