@@ -4,13 +4,7 @@ from dataclasses import dataclass, field
 
 @dataclass
 class ExpConfig:
-    # パス設定
-    data_dir: str = "/kaggle/input/atmacup22"
-    image_dir: str = "/kaggle/input/atmacup22/images"
-    crop_dir: str = "/kaggle/dataset/crops"  # 事前クロップ済み画像
-    output_dir: str = "/kaggle/output"
     use_crops: bool = True  # 事前クロップ済み画像を使用（高速化）
-
     # モデル設定
     model_name: str = "resnet18"
     num_classes: int = 11  # label_id 0-10
