@@ -51,7 +51,17 @@ def init_output_dir(cfg: Config) -> Path:
     cfg.env.exp_output_dir = cfg.env.output_dir / HydraConfig.get().runtime.choices.exp
     output_dir = cfg.env.exp_output_dir
     os.makedirs(output_dir, exist_ok=True)
-    print(f"output_dir: {output_dir}")
+
+    LOGGER.info(f"Output directory: {output_dir}")
+
+    cfg.env.image_dir = cfg.env.input_dir / "images"
+    cfg.env.crop_dir = cfg.env.input_dir / "crops"
+    os.makedirs(cfg.env.image_dir, exist_ok=True)
+    os.makedirs(cfg.env.crop_dir, exist_ok=True)
+
+    LOGGER.info(f"Image directory: {cfg.env.image_dir}")
+    LOGGER.info(f"Crop directory: {cfg.env.crop_dir}")
+
     return output_dir
 
 
