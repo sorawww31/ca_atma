@@ -12,6 +12,8 @@ from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets import create_dataloader
 from src.models import create_model
+from timm.data.mixup import Mixup
+from timm.loss import SoftTargetCrossEntropy
 
 import wandb
 
@@ -21,6 +23,7 @@ def train_one_epoch(
     loader: torch.utils.data.DataLoader,
     criterion: nn.Module,
     optimizer: torch.optim.Optimizer,
+    mixup_fn: Mixup,
     device: str,
 ) -> float:
     """1エポック分の学習"""
@@ -31,7 +34,8 @@ def train_one_epoch(
     for batch in loader:
         images = batch["image"].to(device)
         labels = batch["label"].to(device)
-
+        if mixup_fn is not None:
+            images, labels = mixup_fn(images, labels)
         optimizer.zero_grad()
         outputs = model(images)
         loss = criterion(outputs, labels)
@@ -62,7 +66,6 @@ def validate(
     for batch in loader:
         images = batch["image"].to(device)
         labels = batch["label"].to(device)
-
         outputs = model(images)
         loss = criterion(outputs, labels)
 
@@ -158,7 +161,14 @@ def train_main(cfg, LOGGER):
         LOGGER.info(f"Using model: {cfg.exp.model_name}")
 
         # 損失関数とオプティマイザ
-        criterion = nn.CrossEntropyLoss()
+        criterion = SoftTargetCrossEntropy()
+        val_criterion = nn.CrossEntropyLoss()
+        mixup_fn = Mixup(
+            mixup_alpha=0.8,
+            cutmix_alpha=1.0,
+            label_smoothing=0.1,
+            num_classes=cfg.exp.num_classes,
+        )
         optimizer = torch.optim.AdamW(
             model.parameters(), lr=cfg.exp.lr, weight_decay=cfg.exp.weight_decay
         )
@@ -171,10 +181,10 @@ def train_main(cfg, LOGGER):
         best_f1 = 0.0
         for epoch in range(cfg.exp.epochs):
             train_loss = train_one_epoch(
-                model, train_loader, criterion, optimizer, cfg.exp.device
+                model, train_loader, criterion, optimizer, mixup_fn, cfg.exp.device
             )
             val_loss, val_acc, val_f1 = validate(
-                model, val_loader, criterion, cfg.exp.device
+                model, val_loader, val_criterion, cfg.exp.device
             )
             scheduler.step()
             wandb_log = {
@@ -196,7 +206,7 @@ def train_main(cfg, LOGGER):
                 best_epoch = epoch
         torch.save(
             best_model.state_dict(),
-            cfg.env.exp_output_dir / f"best_model_{fold}.pth",
+            cfg.env.exp_output_dir / f"{cfg.exp.model_name}_{fold}.pth",
         )
         LOGGER.info(
             f"[Fold {fold + 1} Epoch {best_epoch}] Best model saved! Acc: {best_acc:.4f}, F1: {best_f1:.4f}"

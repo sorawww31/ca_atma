@@ -62,7 +62,7 @@ def inference_main(cfg, LOGGER):
         cfg.env.exp_output_dir / f"best_model_{fold}.pth" for fold in cfg.exp.folds
     ]
     model_paths = list(cfg.env.exp_output_dir.glob("*.pth"))
-    if not all(model_path.exists() for model_path in model_paths):
+    if not model_paths:
         LOGGER.error("Models not found")
         LOGGER.error("Please run train.py first!")
         exit(1)
