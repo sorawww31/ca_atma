@@ -17,6 +17,12 @@ def get_image_path(row: pd.Series, image_dir: Path) -> Path:
     return image_dir / fname
 
 
+def get_image_path_predict(row: pd.Series, image_dir: Path) -> Path:
+    """行データから画像パスを生成"""
+    fname = row["rel_path"]
+    return image_dir / fname
+
+
 def get_train_transform(img_size: int) -> A.Compose:
     """学習用augmentationを取得"""
     return A.Compose(
@@ -128,6 +134,60 @@ class PlayerDataset(Dataset):
         return result
 
 
+class PlayerDatasetPredict(Dataset):
+    """選手バウンディングボックス分類用データセット"""
+
+    def __init__(
+        self,
+        df: pd.DataFrame,
+        image_dir: Path,
+        transform: A.Compose,
+        cache_images: bool = False,
+    ):
+        # クロップファイル検索用に元のインデックスを保持
+        self.original_indices = df.index.tolist()
+        self.df = df.reset_index(drop=True)
+        self.image_dir = Path(image_dir)
+        self.transform = transform
+        self.cache_images = cache_images
+        self.image_cache = {}
+
+    def __len__(self) -> int:
+        return len(self.df)
+
+    def _load_image(self, img_path: Path) -> np.ndarray:
+        """キャッシュ付き画像読み込み"""
+        if self.cache_images and str(img_path) in self.image_cache:
+            return self.image_cache[str(img_path)]
+
+        img = cv2.imread(str(img_path))
+        if img is None:
+            raise FileNotFoundError(f"画像を読み込めませんでした: {img_path}")
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+        if self.cache_images:
+            self.image_cache[str(img_path)] = img
+
+        return img
+
+    def __getitem__(self, idx: int) -> dict:
+        row = self.df.iloc[idx]
+
+        img_path = get_image_path_predict(row, self.image_dir)
+        img = self._load_image(img_path)
+
+        # 変換を適用
+        transformed = self.transform(image=img)
+        image = transformed["image"]
+
+        result = {
+            "image": image,
+            "angle": row["angle"],
+        }
+
+        return result
+
+
 def create_dataloader(
     df: pd.DataFrame,
     image_dir: Path,
@@ -136,6 +196,7 @@ def create_dataloader(
     num_workers: int,
     is_train: bool = True,
     is_test: bool = False,
+    is_predict: bool = False,
     crop_dir: Path = None,
 ) -> torch.utils.data.DataLoader:
     """データローダーを作成"""
@@ -143,13 +204,20 @@ def create_dataloader(
         get_train_transform(img_size) if is_train else get_val_transform(img_size)
     )
 
-    dataset = PlayerDataset(
-        df=df,
-        image_dir=image_dir,
-        transform=transform,
-        is_test=is_test,
-        crop_dir=crop_dir,
-    )
+    if not is_predict:
+        dataset = PlayerDataset(
+            df=df,
+            image_dir=image_dir,
+            transform=transform,
+            is_test=is_test,
+            crop_dir=crop_dir,
+        )
+    else:
+        dataset = PlayerDatasetPredict(
+            df=df,
+            image_dir=image_dir,
+            transform=transform,
+        )
 
     return torch.utils.data.DataLoader(
         dataset,
