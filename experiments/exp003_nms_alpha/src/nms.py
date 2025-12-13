@@ -85,5 +85,15 @@ def apply_nms_per_frame(df, iou_thr=0.8):
         # NMSで残ったindexを記録
         keep_indices.extend(frame_df.index[keep])
 
+    # 除外されたフレームを取得
+    removed_indices = df.index.difference(keep_indices)
+    removed_df = df.loc[removed_indices]
+
+    # 除外されたフレームのDataFrameを10行だけ出力
+    if len(removed_df) > 0:
+        print("\n=== 除外されたフレーム (最初の10行) ===")
+        print(removed_df.head(10))
+        print(f"合計除外数: {len(removed_df)}行\n")
+
     # NMS後のBBoxだけを残す
     return df.loc[keep_indices].reset_index(drop=True)

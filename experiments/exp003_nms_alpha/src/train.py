@@ -104,9 +104,9 @@ def train_main(cfg, LOGGER):
 
     # データ読み込み
     train_df = pd.read_csv(cfg.env.input_dir / "train_meta.csv")
-    LOGGER.debug(f"Train samples: {len(train_df)}")
+    LOGGER.info(f"Train samples: {len(train_df)}")
     train_df = apply_nms_per_frame(train_df, iou_thr=cfg.exp.nms_iou_thr)
-    LOGGER.debug(f"Train samples after NMS: {len(train_df)}")
+    LOGGER.info(f"Train samples after NMS: {len(train_df)}")
 
     # quarterでグループ分割（データリーケージ防止のためゲーム単位で分割）
     train_df["group"] = train_df["quarter"]

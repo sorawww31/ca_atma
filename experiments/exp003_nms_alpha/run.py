@@ -83,7 +83,7 @@ def main(
     )
 
     if not cfg.exp.only_predict:
-        if cfg.exp.use_crops and not cfg.exp.crop_dir.exists():
+        if cfg.exp.use_crops and not cfg.exp.skip_preprocess:
             preprocess_crops(
                 csv_path=cfg.env.input_dir / "train_meta.csv",
                 image_dir=cfg.exp.image_dir,

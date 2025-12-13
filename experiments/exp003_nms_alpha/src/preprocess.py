@@ -68,6 +68,7 @@ def preprocess_crops(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     df = pd.read_csv(csv_path)
+    length_before = len(df)
     df = apply_nms_per_frame(df, iou_thr=iou_thr)
     LOGGER.info(f"{len(df)} samples are being processed with {num_workers} workers...")
 
@@ -102,6 +103,6 @@ def preprocess_crops(
             else:
                 failed_indices.append(idx)
 
-    LOGGER.info(f"Completed: {success_count}/{len(df)} crops saved")
+    LOGGER.info(f"Completed: {success_count}/{length_before} crops saved")
     if failed_indices:
         LOGGER.warning(f"Failed indices: {failed_indices[:10]}...")
