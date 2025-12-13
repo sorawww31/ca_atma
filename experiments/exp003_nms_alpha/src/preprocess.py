@@ -6,6 +6,7 @@ from pathlib import Path
 
 import cv2
 import pandas as pd
+from src.nms import apply_nms_per_frame
 from tqdm import tqdm
 
 
@@ -66,6 +67,7 @@ def preprocess_crops(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     df = pd.read_csv(csv_path)
+    df = apply_nms_per_frame(df, iou_thr=0.8)
     LOGGER.info(f"{len(df)} samples are being processed with {num_workers} workers...")
 
     # 並列処理用の引数を準備

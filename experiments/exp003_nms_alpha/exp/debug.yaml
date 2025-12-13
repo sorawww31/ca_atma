@@ -1,4 +1,7 @@
 defaults:  
   - default@_here_ # defaultの値を設定してから上書きする
 
-debug: true
+n_splits: 5
+folds: [0]
+epochs: 1
+use_wandb: false
