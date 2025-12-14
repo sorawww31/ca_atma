@@ -53,6 +53,6 @@ class ExpConfig:
     frame_metadata_path: Path = Path("")  # メタデータJSONのパス
     min_visibility: float = 0.1  # bboxの最小可視率（これ以下は無視）
     min_main_visibility: float = 0.5  # 少なくとも1つのbboxがこの可視率以上である必要
-    max_retry: int = 10  # 人が写っていない場合の再クロップ最大試行回数
+    max_retry: int = 20  # 人が写っていない場合の再クロップ最大試行回数
 
 

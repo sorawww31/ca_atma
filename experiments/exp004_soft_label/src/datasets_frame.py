@@ -48,7 +48,6 @@ def calculate_soft_labels(
         (ソフトラベル配列 [num_classes], 最大可視率)
     """
     soft_labels = np.zeros(num_classes, dtype=np.float32)
-    crop_area = img_size ** 2
     max_visibility = 0.0
 
     for bbox in bboxes:
@@ -58,6 +57,8 @@ def calculate_soft_labels(
 
         # bboxの元の面積
         bbox_area = bbox["w"] * bbox["h"]
+        if bbox_area <= 0:
+            continue
 
         # クロップ領域との交差を計算
         x1 = max(bbox["x"], crop_x)
@@ -67,14 +68,15 @@ def calculate_soft_labels(
 
         if x2 > x1 and y2 > y1:
             visible_area = (x2 - x1) * (y2 - y1)
-            # bboxに対する可視率をチェック
-            visibility_ratio = visible_area / bbox_area if bbox_area > 0 else 0
+            # bboxに対する可視率（visible_area / bbox_area）
+            visibility_ratio = visible_area / bbox_area
 
             # 最大可視率を更新
             max_visibility = max(max_visibility, visibility_ratio)
 
             if visibility_ratio >= min_visibility:
-                soft_labels[label_id] += visible_area / crop_area
+                # ソフトラベル = 可視面積 / 本来のbbox面積
+                soft_labels[label_id] += visibility_ratio
 
     return soft_labels, max_visibility
 

@@ -56,5 +56,24 @@ def _(img_crop):
     return
 
 
+@app.cell
+def _(cv2, plt):
+    img_crop2 = cv2.imread('/hpc_share/ce255037/kaggle-project/ca_atma/input/atmacup22/train_crops/train/380.jpg')
+
+    img_crop2_rgb = cv2.cvtColor(img_crop2, cv2.COLOR_BGR2RGB)
+
+    # 画像の表示
+    plt.imshow(img_crop2_rgb)
+    plt.axis("off")  # 目盛りを消す場合
+    plt.show()
+    return (img_crop2,)
+
+
+@app.cell
+def _(img_crop2):
+    img_crop2.shape
+    return
+
+
 if __name__ == "__main__":
     app.run()
