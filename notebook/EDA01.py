@@ -58,7 +58,9 @@ def _(img_crop):
 
 @app.cell
 def _(cv2, plt):
-    img_crop2 = cv2.imread('/hpc_share/ce255037/kaggle-project/ca_atma/input/atmacup22/train_crops/train/380.jpg')
+    img_crop2 = cv2.imread(
+        "/hpc_share/ce255037/kaggle-project/ca_atma/input/atmacup22/train_crops/train/380.jpg"
+    )
 
     img_crop2_rgb = cv2.cvtColor(img_crop2, cv2.COLOR_BGR2RGB)
 
