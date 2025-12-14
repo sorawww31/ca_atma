@@ -17,8 +17,12 @@ from torch.utils.data import Dataset
 def get_frame_train_transform(img_size: int) -> A.Compose:
     """学習用augmentationを取得（クロップは別途行うのでResize不要）"""
     return A.Compose(
-        [
+        [   
+            A.Resize(img_size, img_size),
             A.HorizontalFlip(p=0.5),
+            A.ShiftScaleRotate(
+                shift_limit=0.1, scale_limit=0.1, rotate_limit=15, p=0.5
+            ),
             A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1, p=0.5),
             A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
             ToTensorV2(),
@@ -30,7 +34,8 @@ def calculate_soft_labels(
     bboxes: list[dict],
     crop_x: int,
     crop_y: int,
-    img_size: int,
+    crop_w: int,
+    crop_h: int,
     num_classes: int,
     min_visibility: float = 0.0,
 ) -> tuple[np.ndarray, float]:
@@ -40,7 +45,8 @@ def calculate_soft_labels(
         bboxes: 各bboxの座標とラベル [{x, y, w, h, label_id}, ...]
         crop_x: クロップ領域の左上x座標
         crop_y: クロップ領域の左上y座標
-        img_size: クロップサイズ（正方形）
+        crop_w: クロップ領域の幅
+        crop_h: クロップ領域の高さ
         num_classes: クラス数
         min_visibility: bboxの最小可視率（これ以下は無視）
 
@@ -63,8 +69,8 @@ def calculate_soft_labels(
         # クロップ領域との交差を計算
         x1 = max(bbox["x"], crop_x)
         y1 = max(bbox["y"], crop_y)
-        x2 = min(bbox["x"] + bbox["w"], crop_x + img_size)
-        y2 = min(bbox["y"] + bbox["h"], crop_y + img_size)
+        x2 = min(bbox["x"] + bbox["w"], crop_x + crop_w)
+        y2 = min(bbox["y"] + bbox["h"], crop_y + crop_h)
 
         if x2 > x1 and y2 > y1:
             visible_area = (x2 - x1) * (y2 - y1)
@@ -126,11 +132,29 @@ class FrameDataset(Dataset):
         2. 少なくとも1つのbboxがmin_main_visibility以上の可視率を持つ
         """
         h, w = img.shape[:2]
-        max_x = max(0, w - self.img_size)
-        max_y = max(0, h - self.img_size)
+        
+        # クロップ面積の制約: 7000 <= crop_w * crop_h <= 25000
+        min_area = 7000
+        max_area = 25000
 
         for _ in range(self.max_retry):
-            # ランダムクロップ位置を決定
+            # ランダムにクロップ面積を決定
+            target_area = np.random.randint(min_area, max_area + 1)
+            
+            # ランダムにアスペクト比を決定（0.5 ~ 2.0の範囲）
+            aspect_ratio = np.random.uniform(0.5, 2.0)
+            
+            # crop_w と crop_h を計算
+            crop_w = int(np.sqrt(target_area * aspect_ratio))
+            crop_h = int(target_area / crop_w)
+            
+            # 画像サイズを超えないよう調整
+            crop_w = min(crop_w, w)
+            crop_h = min(crop_h, h)
+            
+            # クロップ位置を決定
+            max_x = max(0, w - crop_w)
+            max_y = max(0, h - crop_h)
             crop_x = np.random.randint(0, max_x + 1) if max_x > 0 else 0
             crop_y = np.random.randint(0, max_y + 1) if max_y > 0 else 0
 
@@ -139,7 +163,8 @@ class FrameDataset(Dataset):
                 metadata["bboxes"],
                 crop_x,
                 crop_y,
-                self.img_size,
+                crop_w,
+                crop_h,
                 self.num_classes,
                 self.min_visibility,
             )
@@ -149,35 +174,25 @@ class FrameDataset(Dataset):
             # 条件2: 少なくとも1つのbboxがmin_main_visibility以上
             if soft_labels.sum() > 0 and max_visibility >= self.min_main_visibility:
                 # クロップ
-                crop = img[crop_y:crop_y + self.img_size, crop_x:crop_x + self.img_size]
-
-                # パディング（画像がimg_sizeより小さい場合）
-                actual_h, actual_w = crop.shape[:2]
-                if actual_w < self.img_size or actual_h < self.img_size:
-                    padded = np.zeros((self.img_size, self.img_size, 3), dtype=np.uint8)
-                    padded[:actual_h, :actual_w] = crop
-                    crop = padded
-
+                crop = img[crop_y:crop_y + crop_h, crop_x:crop_x + crop_w]
                 return crop, soft_labels
 
         # max_retry回試行しても有効なクロップが見つからなかった場合、
         # 条件を緩和（min_visibility=0, min_main_visibility条件を無視）
+        # 最後に生成したcrop_w, crop_hを使用
+        max_x = max(0, w - crop_w)
+        max_y = max(0, h - crop_h)
         crop_x = np.random.randint(0, max_x + 1) if max_x > 0 else 0
         crop_y = np.random.randint(0, max_y + 1) if max_y > 0 else 0
-        crop = img[crop_y:crop_y + self.img_size, crop_x:crop_x + self.img_size]
-
-        actual_h, actual_w = crop.shape[:2]
-        if actual_w < self.img_size or actual_h < self.img_size:
-            padded = np.zeros((self.img_size, self.img_size, 3), dtype=np.uint8)
-            padded[:actual_h, :actual_w] = crop
-            crop = padded
+        crop = img[crop_y:crop_y + crop_h, crop_x:crop_x + crop_w]
 
         # min_visibilityを0にして再計算（フォールバック）
         soft_labels, _ = calculate_soft_labels(
             metadata["bboxes"],
             crop_x,
             crop_y,
-            self.img_size,
+            crop_w,
+            crop_h,
             self.num_classes,
             min_visibility=0.0,
         )
