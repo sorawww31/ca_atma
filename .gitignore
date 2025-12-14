@@ -11,7 +11,7 @@ output
 __pycache__/
 *.py[cod]
 *$py.class
-
+__marimo__
 # C extensions
 *.so
 
