@@ -55,4 +55,17 @@ class ExpConfig:
     min_main_visibility: float = 0.5  # 少なくとも1つのbboxがこの可視率以上である必要
     max_retry: int = 20  # 人が写っていない場合の再クロップ最大試行回数
 
+    # ArcFace settings
+    use_arcface: bool = True  # ArcFaceを使用するか
+    embedding_dim: int = 512  # 埋め込みベクトルの次元数
+    arcface_s: float = 30.0  # ArcFaceのスケールパラメータ
+    arcface_m: float = 0.5  # ArcFaceの角度マージン
+
+    # EMA settings
+    use_ema: bool = True  # Exponential Moving Average を使用するか
+    ema_decay: float = 0.995  # EMAの減衰率
+
+    # Inference settings (ArcFace mode)
+    similarity_threshold: float = 0.5  # 未知選手検出の類似度閾値
+
 
