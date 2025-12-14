@@ -30,6 +30,9 @@ class ExpConfig:
     prob: float = 1.0
     switch_prob: float = 0
 
+    optimizer: str = "AdamW"
+    scheduler: str = "CosineAnnealingLR"
+    num_warmup_steps: int = 0
     # 検証設定
     val_ratio: float = 0.2
     seed: int = 42
@@ -67,5 +70,3 @@ class ExpConfig:
 
     # Inference settings (ArcFace mode)
     similarity_threshold: float = 0.5  # 未知選手検出の類似度閾値
-
-

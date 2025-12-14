@@ -1,6 +1,0 @@
-defaults:  
-  - default@_here_ # defaultの値を設定してから上書きする
-
-model_name: vit_small_patch14_dinov2.lvd142m
-epochs: 100
-skip_preprocess: true
