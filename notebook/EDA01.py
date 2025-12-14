@@ -7,7 +7,10 @@ app = marimo.App(width="medium")
 @app.cell
 def _():
     import cv2
-    img = cv2.imread('/hpc_share/ce255037/kaggle-project/ca_atma/input/atmacup22/images/Q1-000__side__00__01.jpg')
+
+    img = cv2.imread(
+        "/hpc_share/ce255037/kaggle-project/ca_atma/input/atmacup22/images/Q1-000__side__00__01.jpg"
+    )
     return cv2, img
 
 
@@ -26,7 +29,7 @@ def _(cv2, img):
 
     # 画像の表示
     plt.imshow(img_rgb)
-    plt.axis("off") # 目盛りを消す場合
+    plt.axis("off")  # 目盛りを消す場合
     plt.show()
     return (plt,)
 
@@ -34,13 +37,15 @@ def _(cv2, img):
 @app.cell
 def _(cv2, plt):
     # import cv2
-    img_crop = cv2.imread('/hpc_share/ce255037/kaggle-project/ca_atma/input/atmacup22/train_crops/train/0.jpg')
+    img_crop = cv2.imread(
+        "/hpc_share/ce255037/kaggle-project/ca_atma/input/atmacup22/train_crops/train/0.jpg"
+    )
 
     img_crop_rgb = cv2.cvtColor(img_crop, cv2.COLOR_BGR2RGB)
 
     # 画像の表示
     plt.imshow(img_crop_rgb)
-    plt.axis("off") # 目盛りを消す場合
+    plt.axis("off")  # 目盛りを消す場合
     plt.show()
     return (img_crop,)
 
