@@ -1,0 +1,8 @@
+defaults:  
+  - default@_here_ # defaultの値を設定してから上書きする
+
+model_name: tf_efficientnetv2_b3.in21k_ft_in1k
+
+epochs: 40
+lr: 5e-4
+skip_preprocess: true
