@@ -331,6 +331,7 @@ def train_main(cfg, LOGGER):
                 min_visibility=cfg.exp.min_visibility,
                 min_main_visibility=cfg.exp.min_main_visibility,
                 max_retry=cfg.exp.max_retry,
+                use_hard_label=cfg.exp.use_arcface,  # ArcFace使用時はハードラベル
             )
         else:
             # 従来のPlayerDataset

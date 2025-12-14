@@ -87,8 +87,68 @@ def calculate_soft_labels(
     return soft_labels, max_visibility
 
 
+def calculate_hard_label(
+    bboxes: list[dict],
+    crop_x: int,
+    crop_y: int,
+    crop_w: int,
+    crop_h: int,
+    num_classes: int,
+    min_visibility: float = 0.0,
+) -> tuple[int, float]:
+    """クロップ領域内で最も可視面積が大きいbboxのラベルをハードラベルとして返す
+
+    Args:
+        bboxes: 各bboxの座標とラベル [{x, y, w, h, label_id}, ...]
+        crop_x: クロップ領域の左上x座標
+        crop_y: クロップ領域の左上y座標
+        crop_w: クロップ領域の幅
+        crop_h: クロップ領域の高さ
+        num_classes: クラス数
+        min_visibility: bboxの最小可視率（これ以下は無視）
+
+    Returns:
+        (ハードラベル（最大面積のbboxのlabel_id）, 最大可視率)
+        有効なbboxがない場合は (-1, 0.0) を返す
+    """
+    max_visible_area = 0.0
+    max_visibility = 0.0
+    best_label = -1
+
+    for bbox in bboxes:
+        label_id = bbox["label_id"]
+        if label_id < 0 or label_id >= num_classes:
+            continue
+
+        # bboxの元の面積
+        bbox_area = bbox["w"] * bbox["h"]
+        if bbox_area <= 0:
+            continue
+
+        # クロップ領域との交差を計算
+        x1 = max(bbox["x"], crop_x)
+        y1 = max(bbox["y"], crop_y)
+        x2 = min(bbox["x"] + bbox["w"], crop_x + crop_w)
+        y2 = min(bbox["y"] + bbox["h"], crop_y + crop_h)
+
+        if x2 > x1 and y2 > y1:
+            visible_area = (x2 - x1) * (y2 - y1)
+            visibility_ratio = visible_area / bbox_area
+
+            # 最大可視率を更新
+            max_visibility = max(max_visibility, visibility_ratio)
+
+            if visibility_ratio >= min_visibility:
+                # 最大可視面積のbboxを選択
+                if visible_area > max_visible_area:
+                    max_visible_area = visible_area
+                    best_label = label_id
+
+    return best_label, max_visibility
+
+
 class FrameDataset(Dataset):
-    """フレームベースのランダムクロップ + ソフトラベルデータセット"""
+    """フレームベースのランダムクロップ + ソフト/ハードラベルデータセット"""
 
     def __init__(
         self,
@@ -100,6 +160,7 @@ class FrameDataset(Dataset):
         min_visibility: float = 0.1,
         min_main_visibility: float = 0.5,
         max_retry: int = 10,
+        use_hard_label: bool = False,
     ):
         """
         Args:
@@ -111,6 +172,7 @@ class FrameDataset(Dataset):
             min_visibility: bboxの最小可視率（これ以下は無視）
             min_main_visibility: 少なくとも1つのbboxがこの可視率以上である必要
             max_retry: 人が写っていない場合の再クロップ最大試行回数
+            use_hard_label: Trueの場合、最大面積のbboxのラベルをハードラベルで返す
         """
         self.metadata_list = list(metadata_dict.values())
         self.crop_dir = Path(crop_dir)
@@ -120,16 +182,21 @@ class FrameDataset(Dataset):
         self.min_visibility = min_visibility
         self.min_main_visibility = min_main_visibility
         self.max_retry = max_retry
+        self.use_hard_label = use_hard_label
 
     def __len__(self) -> int:
         return len(self.metadata_list)
 
-    def _get_random_crop(self, img: np.ndarray, metadata: dict) -> tuple[np.ndarray, np.ndarray]:
-        """ランダムクロップを行い、ソフトラベルを計算（有効なクロップが見つかるまで再試行）
+    def _get_random_crop(self, img: np.ndarray, metadata: dict):
+        """ランダムクロップを行い、ラベルを計算（有効なクロップが見つかるまで再試行）
         
         有効なクロップの条件:
-        1. 少なくとも1人は写っている（ソフトラベルの合計 > 0）
+        1. 少なくとも1人は写っている
         2. 少なくとも1つのbboxがmin_main_visibility以上の可視率を持つ
+
+        Returns:
+            use_hard_label=False: (crop, soft_labels)
+            use_hard_label=True: (crop, hard_label)
         """
         h, w = img.shape[:2]
         
@@ -158,46 +225,68 @@ class FrameDataset(Dataset):
             crop_x = np.random.randint(0, max_x + 1) if max_x > 0 else 0
             crop_y = np.random.randint(0, max_y + 1) if max_y > 0 else 0
 
-            # ソフトラベル計算
-            soft_labels, max_visibility = calculate_soft_labels(
-                metadata["bboxes"],
-                crop_x,
-                crop_y,
-                crop_w,
-                crop_h,
-                self.num_classes,
-                self.min_visibility,
-            )
-
-            # 有効なクロップか確認
-            # 条件1: 人が写っている（ソフトラベルの合計 > 0）
-            # 条件2: 少なくとも1つのbboxがmin_main_visibility以上
-            if soft_labels.sum() > 0 and max_visibility >= self.min_main_visibility:
-                # クロップ
-                crop = img[crop_y:crop_y + crop_h, crop_x:crop_x + crop_w]
-                return crop, soft_labels
+            if self.use_hard_label:
+                # ハードラベル計算（最大面積のbbox）
+                hard_label, max_visibility = calculate_hard_label(
+                    metadata["bboxes"],
+                    crop_x,
+                    crop_y,
+                    crop_w,
+                    crop_h,
+                    self.num_classes,
+                    self.min_visibility,
+                )
+                # 有効なクロップか確認
+                if hard_label >= 0 and max_visibility >= self.min_main_visibility:
+                    crop = img[crop_y:crop_y + crop_h, crop_x:crop_x + crop_w]
+                    return crop, hard_label
+            else:
+                # ソフトラベル計算
+                soft_labels, max_visibility = calculate_soft_labels(
+                    metadata["bboxes"],
+                    crop_x,
+                    crop_y,
+                    crop_w,
+                    crop_h,
+                    self.num_classes,
+                    self.min_visibility,
+                )
+                # 有効なクロップか確認
+                if soft_labels.sum() > 0 and max_visibility >= self.min_main_visibility:
+                    crop = img[crop_y:crop_y + crop_h, crop_x:crop_x + crop_w]
+                    return crop, soft_labels
 
         # max_retry回試行しても有効なクロップが見つからなかった場合、
         # 条件を緩和（min_visibility=0, min_main_visibility条件を無視）
-        # 最後に生成したcrop_w, crop_hを使用
         max_x = max(0, w - crop_w)
         max_y = max(0, h - crop_h)
         crop_x = np.random.randint(0, max_x + 1) if max_x > 0 else 0
         crop_y = np.random.randint(0, max_y + 1) if max_y > 0 else 0
         crop = img[crop_y:crop_y + crop_h, crop_x:crop_x + crop_w]
 
-        # min_visibilityを0にして再計算（フォールバック）
-        soft_labels, _ = calculate_soft_labels(
-            metadata["bboxes"],
-            crop_x,
-            crop_y,
-            crop_w,
-            crop_h,
-            self.num_classes,
-            min_visibility=0.0,
-        )
-
-        return crop, soft_labels
+        if self.use_hard_label:
+            hard_label, _ = calculate_hard_label(
+                metadata["bboxes"],
+                crop_x,
+                crop_y,
+                crop_w,
+                crop_h,
+                self.num_classes,
+                min_visibility=0.0,
+            )
+            # フォールバック: ラベルが見つからなければ0を返す
+            return crop, max(0, hard_label)
+        else:
+            soft_labels, _ = calculate_soft_labels(
+                metadata["bboxes"],
+                crop_x,
+                crop_y,
+                crop_w,
+                crop_h,
+                self.num_classes,
+                min_visibility=0.0,
+            )
+            return crop, soft_labels
 
     def __getitem__(self, idx: int) -> dict:
         metadata = self.metadata_list[idx]
@@ -211,18 +300,25 @@ class FrameDataset(Dataset):
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
 
         # ランダムクロップ（有効なクロップが見つかるまで再試行）
-        crop, soft_labels = self._get_random_crop(img, metadata)
+        crop, label = self._get_random_crop(img, metadata)
 
         # Augmentation適用
         if self.transform:
             transformed = self.transform(image=crop)
             crop = transformed["image"]
 
-        return {
-            "image": crop,
-            "label": torch.tensor(soft_labels, dtype=torch.float32),
-            "frame_key": frame_key,
-        }
+        if self.use_hard_label:
+            return {
+                "image": crop,
+                "label": torch.tensor(label, dtype=torch.long),
+                "frame_key": frame_key,
+            }
+        else:
+            return {
+                "image": crop,
+                "label": torch.tensor(label, dtype=torch.float32),
+                "frame_key": frame_key,
+            }
 
 
 def load_frame_metadata(metadata_path: Path) -> dict:
@@ -242,8 +338,13 @@ def create_frame_dataloader(
     min_visibility: float = 0.1,
     min_main_visibility: float = 0.5,
     max_retry: int = 10,
+    use_hard_label: bool = False,
 ) -> torch.utils.data.DataLoader:
-    """フレームデータローダーを作成"""
+    """フレームデータローダーを作成
+    
+    Args:
+        use_hard_label: Trueの場合、最大面積のbboxのラベルをハードラベルで返す（ArcFace用）
+    """
     transform = get_frame_train_transform(img_size) if is_train else None
 
     dataset = FrameDataset(
@@ -255,6 +356,7 @@ def create_frame_dataloader(
         min_visibility=min_visibility,
         min_main_visibility=min_main_visibility,
         max_retry=max_retry,
+        use_hard_label=use_hard_label,
     )
 
     return torch.utils.data.DataLoader(

@@ -56,13 +56,13 @@ class ExpConfig:
     max_retry: int = 20  # 人が写っていない場合の再クロップ最大試行回数
 
     # ArcFace settings
-    use_arcface: bool = True  # ArcFaceを使用するか
+    use_arcface: bool = False  # ArcFaceを使用するか
     embedding_dim: int = 512  # 埋め込みベクトルの次元数
     arcface_s: float = 30.0  # ArcFaceのスケールパラメータ
     arcface_m: float = 0.5  # ArcFaceの角度マージン
 
     # EMA settings
-    use_ema: bool = True  # Exponential Moving Average を使用するか
+    use_ema: bool = False  # Exponential Moving Average を使用するか
     ema_decay: float = 0.995  # EMAの減衰率
 
     # Inference settings (ArcFace mode)
