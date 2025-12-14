@@ -40,4 +40,4 @@ class ExpConfig:
     use_wandb: bool = False
     only_predict: bool = False
     skip_preprocess: bool = False
-    nms_iou_thr: float = 0.8
+    nms_iou_thr: float = 1.0
