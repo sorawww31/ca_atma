@@ -1,4 +1,4 @@
-"""選手再識別の学習スクリプト"""
+"""選手再識別の学習スクリプト（ソフトラベル対応版）"""
 
 import os
 import random
@@ -11,23 +11,23 @@ import torch.utils.data
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets import create_dataloader
+from src.datasets_frame import create_frame_dataloader, load_frame_metadata
+from src.mixup_soft import SoftLabelMixup
 from src.models import create_model
 from src.nms import apply_nms_per_frame
-from timm.data.mixup import Mixup
-from timm.loss import SoftTargetCrossEntropy
 
 import wandb
 
 
-def train_one_epoch(
+def train_one_epoch_soft(
     model: nn.Module,
     loader: torch.utils.data.DataLoader,
     criterion: nn.Module,
     optimizer: torch.optim.Optimizer,
-    mixup_fn: Mixup,
+    mixup_fn: SoftLabelMixup,
     device: str,
 ) -> float:
-    """1エポック分の学習"""
+    """1エポック分の学習（ソフトラベル対応）"""
     model.train()
     total_loss = 0.0
     num_samples = 0
@@ -35,8 +35,10 @@ def train_one_epoch(
     for batch in loader:
         images = batch["image"].to(device)
         labels = batch["label"].to(device)
+        
         if mixup_fn is not None:
             images, labels = mixup_fn(images, labels)
+        
         optimizer.zero_grad()
         outputs = model(images)
         loss = criterion(outputs, labels)
@@ -56,7 +58,7 @@ def validate(
     criterion: nn.Module,
     device: str,
 ) -> tuple[float, float, float]:
-    """モデルの検証"""
+    """モデルの検証（ハードラベル使用）"""
     model.eval()
     total_loss = 0.0
     correct = 0
@@ -98,6 +100,11 @@ def set_seed(seed: int = 42) -> None:
     os.environ["PYTHONHASHSEED"] = str(seed)
 
 
+def get_frame_key(row: pd.Series) -> str:
+    """フレームを一意に識別するキーを生成"""
+    return f"{row['quarter']}__{row['angle']}__{row['session']:02d}__{row['frame']:02d}"
+
+
 def train_main(cfg, LOGGER):
     # シード設定
     set_seed(cfg.exp.seed)
@@ -108,14 +115,23 @@ def train_main(cfg, LOGGER):
     train_df = apply_nms_per_frame(train_df, iou_thr=cfg.exp.nms_iou_thr)
     LOGGER.info(f"Train samples after NMS: {len(train_df)}")
 
+    # フレームベースデータセットのメタデータ読み込み
+    if cfg.exp.use_frame_dataset:
+        frame_metadata = load_frame_metadata(cfg.exp.frame_metadata_path)
+        LOGGER.info(f"Loaded frame metadata: {len(frame_metadata)} frames")
+        # DataFrameにframe_keyを追加
+        train_df["frame_key"] = train_df.apply(get_frame_key, axis=1)
+
     # quarterでグループ分割（データリーケージ防止のためゲーム単位で分割）
     train_df["group"] = train_df["quarter"]
-    sgkf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=cfg.exp.seed)
+    sgkf = StratifiedGroupKFold(n_splits=cfg.exp.n_splits, shuffle=True, random_state=cfg.exp.seed)
 
-    # 最初のfoldを検証用に使用
     for fold, (train_idx, val_idx) in enumerate(
         sgkf.split(train_df, train_df["label_id"], train_df["group"])
     ):
+        if fold not in cfg.exp.folds:
+            continue
+
         train_data = train_df.iloc[train_idx]
         val_data = train_df.iloc[val_idx]
 
@@ -129,23 +145,45 @@ def train_main(cfg, LOGGER):
             LOGGER.warning(
                 f"注意: 学習データに含まれない選手が検証データに {len(unseen_players)} 人います。"
             )
-            # これが多いと、F1スコアの上限が下がります
         LOGGER.info(
             f"[Fold {fold + 1}] Train: {len(train_data)}, Validation: {len(val_data)}"
         )
         LOGGER.debug(f"Validation quarters: {val_data['quarter'].unique()}")
 
         # データローダー作成
+        if cfg.exp.use_frame_dataset:
+            # 訓練: フレームベースのソフトラベルデータセット
+            train_frame_keys = set(train_data["frame_key"].unique())
+            train_metadata = {k: v for k, v in frame_metadata.items() if k in train_frame_keys}
+            LOGGER.info(f"Train frames: {len(train_metadata)}")
+
+            train_loader = create_frame_dataloader(
+                metadata_dict=train_metadata,
+                crop_dir=cfg.exp.frame_crop_dir,
+                img_size=cfg.exp.img_size,
+                num_classes=cfg.exp.num_classes,
+                batch_size=cfg.exp.batch_size,
+                num_workers=cfg.exp.num_workers,
+                is_train=True,
+                min_visibility=cfg.exp.min_visibility,
+                min_main_visibility=cfg.exp.min_main_visibility,
+                max_retry=cfg.exp.max_retry,
+            )
+        else:
+            # 従来のPlayerDataset
+            crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None
+            train_loader = create_dataloader(
+                train_data,
+                cfg.exp.image_dir,
+                cfg.exp.img_size,
+                cfg.exp.batch_size,
+                cfg.exp.num_workers,
+                is_train=True,
+                crop_dir=crop_dir,
+            )
+
+        # 検証: 従来のPlayerDataset（テストデータとの互換性のため）
         crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None
-        train_loader = create_dataloader(
-            train_data,
-            cfg.exp.image_dir,
-            cfg.exp.img_size,
-            cfg.exp.batch_size,
-            cfg.exp.num_workers,
-            is_train=True,
-            crop_dir=crop_dir,
-        )
         val_loader = create_dataloader(
             val_data,
             cfg.exp.image_dir,
@@ -158,20 +196,35 @@ def train_main(cfg, LOGGER):
 
         # モデル作成
         model = create_model(
-            cfg.exp.model_name, cfg.exp.num_classes, cfg.exp.pretrained
+            cfg.exp.model_name, cfg.exp.num_classes, cfg.exp.pretrained, cfg.exp.img_size
         )
         model = model.to(cfg.exp.device)
         LOGGER.info(f"Using model: {cfg.exp.model_name}")
 
         # 損失関数とオプティマイザ
-        criterion = SoftTargetCrossEntropy()
+        if cfg.exp.use_frame_dataset:
+            # ソフトラベル用: BCEWithLogitsLoss
+            criterion = nn.BCEWithLogitsLoss()
+            mixup_fn = SoftLabelMixup(
+                mixup_alpha=1.0,
+                cutmix_alpha=1.0,
+                prob=1.0,
+                switch_prob=0.5,
+            )
+        else:
+            # 従来のハードラベル用
+            from timm.data.mixup import Mixup
+            from timm.loss import SoftTargetCrossEntropy
+            criterion = SoftTargetCrossEntropy()
+            mixup_fn = Mixup(
+                mixup_alpha=0.8,
+                cutmix_alpha=1.0,
+                label_smoothing=0.1,
+                num_classes=cfg.exp.num_classes,
+            )
+
         val_criterion = nn.CrossEntropyLoss()
-        mixup_fn = Mixup(
-            mixup_alpha=0.8,
-            cutmix_alpha=1.0,
-            label_smoothing=0.1,
-            num_classes=cfg.exp.num_classes,
-        )
+        
         optimizer = torch.optim.AdamW(
             model.parameters(), lr=cfg.exp.lr, weight_decay=cfg.exp.weight_decay
         )
@@ -182,14 +235,18 @@ def train_main(cfg, LOGGER):
         # 学習ループ
         best_acc = 0.0
         best_f1 = 0.0
+        best_model = None
+        best_epoch = 0
+        
         for epoch in range(cfg.exp.epochs):
-            train_loss = train_one_epoch(
+            train_loss = train_one_epoch_soft(
                 model, train_loader, criterion, optimizer, mixup_fn, cfg.exp.device
             )
             val_loss, val_acc, val_f1 = validate(
                 model, val_loader, val_criterion, cfg.exp.device
             )
             scheduler.step()
+            
             wandb_log = {
                 "val_acc": val_acc,
                 "val_f1": val_f1,
@@ -207,6 +264,7 @@ def train_main(cfg, LOGGER):
                 best_f1 = val_f1
                 best_model = model
                 best_epoch = epoch
+                
         torch.save(
             best_model.state_dict(),
             cfg.env.exp_output_dir / f"{cfg.exp.model_name}_{fold}.pth",

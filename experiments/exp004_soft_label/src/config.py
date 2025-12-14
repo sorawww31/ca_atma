@@ -25,6 +25,11 @@ class ExpConfig:
     lr: float = 1e-3
     weight_decay: float = 1e-4
 
+    mixup_alpha: float = 1.0
+    cutmix_alpha: float = 1.0
+    prob: float = 1.0
+    switch_prob: float = 0
+
     # 検証設定
     val_ratio: float = 0.2
     seed: int = 42
@@ -41,3 +46,13 @@ class ExpConfig:
     only_predict: bool = False
     skip_preprocess: bool = False
     nms_iou_thr: float = 1.0
+
+    # Frame-based soft label dataset settings
+    use_frame_dataset: bool = True  # フレームベースのソフトラベルデータセットを使用
+    frame_crop_dir: Path = Path("")  # フレームクロップ画像の保存先
+    frame_metadata_path: Path = Path("")  # メタデータJSONのパス
+    min_visibility: float = 0.1  # bboxの最小可視率（これ以下は無視）
+    min_main_visibility: float = 0.5  # 少なくとも1つのbboxがこの可視率以上である必要
+    max_retry: int = 10  # 人が写っていない場合の再クロップ最大試行回数
+
+

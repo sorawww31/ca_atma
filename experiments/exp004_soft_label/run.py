@@ -11,6 +11,7 @@ from omegaconf import OmegaConf
 from src.config import ExpConfig
 from src.predect import inference_main
 from src.preprocess import preprocess_crops
+from src.preprocess_frames import preprocess_frames
 from src.train import train_main
 
 import wandb
@@ -58,6 +59,11 @@ def init_directories(cfg: Config):
 
     cfg.exp.image_dir = cfg.env.input_dir / "images"
     cfg.exp.crop_dir = cfg.env.input_dir / "train_crops"
+
+    # Frame-based dataset paths
+    cfg.exp.frame_crop_dir = cfg.env.input_dir / "frame_crops"
+    cfg.exp.frame_metadata_path = cfg.exp.frame_crop_dir / "frame_metadata.json"
+
     return cfg
 
 
@@ -83,6 +89,7 @@ def main(
     )
 
     if not cfg.exp.only_predict:
+        # 従来のbbox単位クロップ（検証データ用に必要）
         if cfg.exp.use_crops and not cfg.exp.skip_preprocess:
             preprocess_crops(
                 csv_path=cfg.env.input_dir / "train_meta.csv",
@@ -92,6 +99,20 @@ def main(
                 num_workers=cfg.exp.num_workers,
                 iou_thr=cfg.exp.nms_iou_thr,
             )
+
+        # フレームベースのクロップ（訓練データ用）
+        if cfg.exp.use_frame_dataset and not cfg.exp.skip_preprocess:
+            preprocess_frames(
+                csv_path=cfg.env.input_dir / "train_meta.csv",
+                image_dir=cfg.exp.image_dir,
+                output_dir=cfg.exp.frame_crop_dir,
+                metadata_path=cfg.exp.frame_metadata_path,
+                LOGGER=LOGGER,
+                min_size=cfg.exp.img_size,
+                num_workers=cfg.exp.num_workers,
+                iou_thr=cfg.exp.nms_iou_thr,
+            )
+
         train_main(cfg, LOGGER)
     else:
         LOGGER.info("Only predict mode is enabled")
@@ -100,3 +121,4 @@ def main(
 
 if __name__ == "__main__":
     main()
+

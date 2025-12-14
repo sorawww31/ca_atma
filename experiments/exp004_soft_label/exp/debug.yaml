@@ -3,5 +3,5 @@ defaults:
 
 n_splits: 5
 folds: [0]
-epochs: 1
+epochs: 5
 use_wandb: false

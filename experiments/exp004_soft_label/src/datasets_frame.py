@@ -1,0 +1,252 @@
+"""フレームベースのデータセット
+
+ランダムクロップとソフトラベル計算を行う。
+"""
+
+import json
+from pathlib import Path
+
+import albumentations as A
+import cv2
+import numpy as np
+import torch
+from albumentations.pytorch import ToTensorV2
+from torch.utils.data import Dataset
+
+
+def get_frame_train_transform(img_size: int) -> A.Compose:
+    """学習用augmentationを取得（クロップは別途行うのでResize不要）"""
+    return A.Compose(
+        [
+            A.HorizontalFlip(p=0.5),
+            A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1, p=0.5),
+            A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+            ToTensorV2(),
+        ]
+    )
+
+
+def calculate_soft_labels(
+    bboxes: list[dict],
+    crop_x: int,
+    crop_y: int,
+    img_size: int,
+    num_classes: int,
+    min_visibility: float = 0.0,
+) -> tuple[np.ndarray, float]:
+    """クロップ領域内で見えるbbox面積に基づいてソフトラベルを計算
+
+    Args:
+        bboxes: 各bboxの座標とラベル [{x, y, w, h, label_id}, ...]
+        crop_x: クロップ領域の左上x座標
+        crop_y: クロップ領域の左上y座標
+        img_size: クロップサイズ（正方形）
+        num_classes: クラス数
+        min_visibility: bboxの最小可視率（これ以下は無視）
+
+    Returns:
+        (ソフトラベル配列 [num_classes], 最大可視率)
+    """
+    soft_labels = np.zeros(num_classes, dtype=np.float32)
+    crop_area = img_size ** 2
+    max_visibility = 0.0
+
+    for bbox in bboxes:
+        label_id = bbox["label_id"]
+        if label_id < 0 or label_id >= num_classes:
+            continue
+
+        # bboxの元の面積
+        bbox_area = bbox["w"] * bbox["h"]
+
+        # クロップ領域との交差を計算
+        x1 = max(bbox["x"], crop_x)
+        y1 = max(bbox["y"], crop_y)
+        x2 = min(bbox["x"] + bbox["w"], crop_x + img_size)
+        y2 = min(bbox["y"] + bbox["h"], crop_y + img_size)
+
+        if x2 > x1 and y2 > y1:
+            visible_area = (x2 - x1) * (y2 - y1)
+            # bboxに対する可視率をチェック
+            visibility_ratio = visible_area / bbox_area if bbox_area > 0 else 0
+
+            # 最大可視率を更新
+            max_visibility = max(max_visibility, visibility_ratio)
+
+            if visibility_ratio >= min_visibility:
+                soft_labels[label_id] += visible_area / crop_area
+
+    return soft_labels, max_visibility
+
+
+class FrameDataset(Dataset):
+    """フレームベースのランダムクロップ + ソフトラベルデータセット"""
+
+    def __init__(
+        self,
+        metadata_dict: dict,
+        crop_dir: Path,
+        img_size: int,
+        num_classes: int,
+        transform: A.Compose = None,
+        min_visibility: float = 0.1,
+        min_main_visibility: float = 0.5,
+        max_retry: int = 10,
+    ):
+        """
+        Args:
+            metadata_dict: {frame_key: metadata} の辞書
+            crop_dir: クロップ画像が保存されているディレクトリ
+            img_size: 出力画像サイズ
+            num_classes: クラス数
+            transform: augmentation
+            min_visibility: bboxの最小可視率（これ以下は無視）
+            min_main_visibility: 少なくとも1つのbboxがこの可視率以上である必要
+            max_retry: 人が写っていない場合の再クロップ最大試行回数
+        """
+        self.metadata_list = list(metadata_dict.values())
+        self.crop_dir = Path(crop_dir)
+        self.img_size = img_size
+        self.num_classes = num_classes
+        self.transform = transform
+        self.min_visibility = min_visibility
+        self.min_main_visibility = min_main_visibility
+        self.max_retry = max_retry
+
+    def __len__(self) -> int:
+        return len(self.metadata_list)
+
+    def _get_random_crop(self, img: np.ndarray, metadata: dict) -> tuple[np.ndarray, np.ndarray]:
+        """ランダムクロップを行い、ソフトラベルを計算（有効なクロップが見つかるまで再試行）
+        
+        有効なクロップの条件:
+        1. 少なくとも1人は写っている（ソフトラベルの合計 > 0）
+        2. 少なくとも1つのbboxがmin_main_visibility以上の可視率を持つ
+        """
+        h, w = img.shape[:2]
+        max_x = max(0, w - self.img_size)
+        max_y = max(0, h - self.img_size)
+
+        for _ in range(self.max_retry):
+            # ランダムクロップ位置を決定
+            crop_x = np.random.randint(0, max_x + 1) if max_x > 0 else 0
+            crop_y = np.random.randint(0, max_y + 1) if max_y > 0 else 0
+
+            # ソフトラベル計算
+            soft_labels, max_visibility = calculate_soft_labels(
+                metadata["bboxes"],
+                crop_x,
+                crop_y,
+                self.img_size,
+                self.num_classes,
+                self.min_visibility,
+            )
+
+            # 有効なクロップか確認
+            # 条件1: 人が写っている（ソフトラベルの合計 > 0）
+            # 条件2: 少なくとも1つのbboxがmin_main_visibility以上
+            if soft_labels.sum() > 0 and max_visibility >= self.min_main_visibility:
+                # クロップ
+                crop = img[crop_y:crop_y + self.img_size, crop_x:crop_x + self.img_size]
+
+                # パディング（画像がimg_sizeより小さい場合）
+                actual_h, actual_w = crop.shape[:2]
+                if actual_w < self.img_size or actual_h < self.img_size:
+                    padded = np.zeros((self.img_size, self.img_size, 3), dtype=np.uint8)
+                    padded[:actual_h, :actual_w] = crop
+                    crop = padded
+
+                return crop, soft_labels
+
+        # max_retry回試行しても有効なクロップが見つからなかった場合、
+        # 条件を緩和（min_visibility=0, min_main_visibility条件を無視）
+        crop_x = np.random.randint(0, max_x + 1) if max_x > 0 else 0
+        crop_y = np.random.randint(0, max_y + 1) if max_y > 0 else 0
+        crop = img[crop_y:crop_y + self.img_size, crop_x:crop_x + self.img_size]
+
+        actual_h, actual_w = crop.shape[:2]
+        if actual_w < self.img_size or actual_h < self.img_size:
+            padded = np.zeros((self.img_size, self.img_size, 3), dtype=np.uint8)
+            padded[:actual_h, :actual_w] = crop
+            crop = padded
+
+        # min_visibilityを0にして再計算（フォールバック）
+        soft_labels, _ = calculate_soft_labels(
+            metadata["bboxes"],
+            crop_x,
+            crop_y,
+            self.img_size,
+            self.num_classes,
+            min_visibility=0.0,
+        )
+
+        return crop, soft_labels
+
+    def __getitem__(self, idx: int) -> dict:
+        metadata = self.metadata_list[idx]
+        frame_key = metadata["frame_key"]
+
+        # クロップ画像を読み込み
+        img_path = self.crop_dir / f"{frame_key}.jpg"
+        img = cv2.imread(str(img_path))
+        if img is None:
+            raise FileNotFoundError(f"Image not found: {img_path}")
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+
+        # ランダムクロップ（有効なクロップが見つかるまで再試行）
+        crop, soft_labels = self._get_random_crop(img, metadata)
+
+        # Augmentation適用
+        if self.transform:
+            transformed = self.transform(image=crop)
+            crop = transformed["image"]
+
+        return {
+            "image": crop,
+            "label": torch.tensor(soft_labels, dtype=torch.float32),
+            "frame_key": frame_key,
+        }
+
+
+def load_frame_metadata(metadata_path: Path) -> dict:
+    """メタデータJSONを読み込む"""
+    with open(metadata_path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def create_frame_dataloader(
+    metadata_dict: dict,
+    crop_dir: Path,
+    img_size: int,
+    num_classes: int,
+    batch_size: int,
+    num_workers: int,
+    is_train: bool = True,
+    min_visibility: float = 0.1,
+    min_main_visibility: float = 0.5,
+    max_retry: int = 10,
+) -> torch.utils.data.DataLoader:
+    """フレームデータローダーを作成"""
+    transform = get_frame_train_transform(img_size) if is_train else None
+
+    dataset = FrameDataset(
+        metadata_dict=metadata_dict,
+        crop_dir=crop_dir,
+        img_size=img_size,
+        num_classes=num_classes,
+        transform=transform,
+        min_visibility=min_visibility,
+        min_main_visibility=min_main_visibility,
+        max_retry=max_retry,
+    )
+
+    return torch.utils.data.DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=is_train,
+        num_workers=num_workers,
+        pin_memory=True,
+        drop_last=is_train,
+        persistent_workers=num_workers > 0,
+        prefetch_factor=2 if num_workers > 0 else None,
+    )
