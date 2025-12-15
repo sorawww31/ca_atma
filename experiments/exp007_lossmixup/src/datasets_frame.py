@@ -59,13 +59,14 @@ def calculate_soft_labels(
         crop_w: クロップ領域の幅
         crop_h: クロップ領域の高さ
         num_classes: クラス数
-        min_visibility: bboxの最小可視率（これ以下は無視）
+        min_visibility: bboxの最小IoU（これ以下は無視）
 
     Returns:
-        (ソフトラベル配列 [num_classes], 最大可視率)
+        (ソフトラベル配列 [num_classes], 最大IoU)
     """
     soft_labels = np.zeros(num_classes, dtype=np.float32)
-    max_visibility = 0.0
+    max_iou = 0.0
+    crop_area = crop_w * crop_h
 
     for bbox in bboxes:
         label_id = bbox["label_id"]
@@ -84,18 +85,19 @@ def calculate_soft_labels(
         y2 = min(bbox["y"] + bbox["h"], crop_y + crop_h)
 
         if x2 > x1 and y2 > y1:
-            visible_area = (x2 - x1) * (y2 - y1)
-            # bboxに対する可視率（visible_area / bbox_area）
-            visibility_ratio = visible_area / bbox_area
+            intersection = (x2 - x1) * (y2 - y1)
+            # IoU = intersection / union
+            union = bbox_area + crop_area - intersection
+            iou = intersection / union if union > 0 else 0.0
 
-            # 最大可視率を更新
-            max_visibility = max(max_visibility, visibility_ratio)
+            # 最大IoUを更新
+            max_iou = max(max_iou, iou)
 
-            if visibility_ratio >= min_visibility:
-                # ソフトラベル = 可視面積 / 本来のbbox面積
-                soft_labels[label_id] += visibility_ratio
+            if iou >= min_visibility:
+                # ソフトラベル = IoU
+                soft_labels[label_id] += iou
 
-    return soft_labels, max_visibility
+    return soft_labels, max_iou
 
 
 def calculate_hard_label(
@@ -107,7 +109,7 @@ def calculate_hard_label(
     num_classes: int,
     min_visibility: float = 0.0,
 ) -> tuple[int, float]:
-    """クロップ領域内で最も可視面積が大きいbboxのラベルをハードラベルとして返す
+    """クロップ領域内で最もIoUが高いbboxのラベルをハードラベルとして返す
 
     Args:
         bboxes: 各bboxの座標とラベル [{x, y, w, h, label_id}, ...]
@@ -116,15 +118,15 @@ def calculate_hard_label(
         crop_w: クロップ領域の幅
         crop_h: クロップ領域の高さ
         num_classes: クラス数
-        min_visibility: bboxの最小可視率（これ以下は無視）
+        min_visibility: bboxの最小IoU（これ以下は無視）
 
     Returns:
-        (ハードラベル（最大面積のbboxのlabel_id）, 最大可視率)
+        (ハードラベル（最大IoUのbboxのlabel_id）, 最大IoU)
         有効なbboxがない場合は (-1, 0.0) を返す
     """
-    max_visible_area = 0.0
-    max_visibility = 0.0
+    max_iou = 0.0
     best_label = -1
+    crop_area = crop_w * crop_h
 
     for bbox in bboxes:
         label_id = bbox["label_id"]
@@ -143,19 +145,17 @@ def calculate_hard_label(
         y2 = min(bbox["y"] + bbox["h"], crop_y + crop_h)
 
         if x2 > x1 and y2 > y1:
-            visible_area = (x2 - x1) * (y2 - y1)
-            visibility_ratio = visible_area / bbox_area
+            intersection = (x2 - x1) * (y2 - y1)
+            # IoU = intersection / union
+            union = bbox_area + crop_area - intersection
+            iou = intersection / union if union > 0 else 0.0
 
-            # 最大可視率を更新
-            max_visibility = max(max_visibility, visibility_ratio)
+            # 最大IoUを更新し、最大IoUのbboxを選択
+            if iou >= min_visibility and iou > max_iou:
+                max_iou = iou
+                best_label = label_id
 
-            if visibility_ratio >= min_visibility:
-                # 最大可視面積のbboxを選択
-                if visible_area > max_visible_area:
-                    max_visible_area = visible_area
-                    best_label = label_id
-
-    return best_label, max_visibility
+    return best_label, max_iou
 
 
 class FrameDataset(Dataset):

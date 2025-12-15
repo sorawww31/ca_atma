@@ -14,7 +14,7 @@ class ExpConfig:
     crop_dir: Path = Path("")
     use_crops: bool = True  # 事前クロップ済み画像を使用（高速化）
     # モデル設定
-    model_name: str = "resnet18"
+    model_name: str = "tf_efficientnetv2_b3.in21k_ft_in1k"
     num_classes: int = 11  # label_id 0-10
     pretrained: bool = True
     img_size: int = 224
@@ -79,7 +79,7 @@ class ExpConfig:
         None  # クラス別閾値（Noneの場合はOOFから自動探索）
     )
     spatial_distance_threshold: float = 200.0  # 同一ID bbox間の最大許容距離（ピクセル）
-    use_spatial_validation: bool = False  # 空間整合性検証を使用するか
+    use_spatial_validation: bool = True  # 空間整合性検証を使用するか
 
     unknown_label: int = -1  # 未知選手のラベル
     threshold_search_steps: int = 100  # 閾値探索のグリッド数
@@ -88,4 +88,4 @@ class ExpConfig:
     # TTA (Test Time Augmentation) settings
     use_tta: bool = True  # TTAを使用するか
     tta_hflip: bool = True  # 水平フリップTTAを使用するか
-    tta_scales: Optional[list] = [0.9, 1.0, 1.1]  # Multi-scaleの倍率リスト（例: [0.9, 1.0, 1.1]）
+    tta_scales: Optional[list] = field(default_factory=lambda: [0.9, 1.0, 1.1])  # Multi-scaleの倍率リスト（例: [0.9, 1.0, 1.1]）
