@@ -35,6 +35,16 @@ def get_frame_train_transform(img_size: int) -> A.Compose:
                 shift_limit=0.1, scale_limit=0.1, rotate_limit=15, p=0.5
             ),
             A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1, p=0.5),
+            A.CoarseDropout(
+                max_holes=1,  # 穴の数（1個で十分効果的）
+                max_height=int(img_size * 0.3),  # 画像の30%くらいの大きさを隠す
+                max_width=int(img_size * 0.3),
+                min_holes=1,
+                min_height=int(img_size * 0.1),
+                min_width=int(img_size * 0.1),
+                fill_value=0,  # 黒色で埋める
+                p=0.5,  # 50%の確率で発動
+            ),
             A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
             ToTensorV2(),
         ]
