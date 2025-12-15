@@ -6,7 +6,7 @@ from pathlib import Path
 
 import cv2
 import pandas as pd
-from tqdm import tqdm
+from tqdm.auto import tqdm
 
 
 def get_image_path(row: pd.Series, image_dir: Path) -> Path:

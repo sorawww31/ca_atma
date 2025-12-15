@@ -214,14 +214,16 @@ def run_postprocess_pipeline(
         # デフォルト: 全クラス同じ閾値
         thresholds = np.full(num_classes, 0.5)
         if logger:
-            logger.info(f"Using default threshold 0.5 for all classes")
+            logger.info("Using default threshold 0.5 for all classes")
 
     # クラス別閾値を適用
     predictions = apply_class_thresholds(similarities, thresholds, unknown_label)
 
     unknown_count_before_spatial = (predictions == unknown_label).sum()
     if logger:
-        logger.info(f"Unknown predictions after threshold: {unknown_count_before_spatial}")
+        logger.info(
+            f"Unknown predictions after threshold: {unknown_count_before_spatial}"
+        )
 
     # 空間整合性検証
     if use_spatial_validation:
@@ -234,7 +236,9 @@ def run_postprocess_pipeline(
         )
         unknown_count_after_spatial = (predictions == unknown_label).sum()
         if logger:
-            logger.info(f"Unknown predictions after spatial validation: {unknown_count_after_spatial}")
+            logger.info(
+                f"Unknown predictions after spatial validation: {unknown_count_after_spatial}"
+            )
 
     return predictions, thresholds
 

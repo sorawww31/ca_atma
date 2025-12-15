@@ -136,7 +136,6 @@ def preprocess_frames(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     df = pd.read_csv(csv_path)
-    original_length = len(df)
 
     # フレームごとにグループ化
     df["frame_key"] = df.apply(get_frame_key, axis=1)
