@@ -3,6 +3,7 @@ defaults:
 
 model_name: tf_efficientnetv2_b3.in21k_ft_in1k
 
+epochs: 60
 cutmix_alpha: 1.0
 switch_prob: 1.0
-mix_prob: 0.5
+mix_prob: 0.3
