@@ -28,7 +28,7 @@ class ExpConfig:
 
     mixup_alpha: float = 1.0
     cutmix_alpha: float = 1.0
-    prob: float = 1.0
+    mix_prob: float = 1.0
     switch_prob: float = 0
 
     optimizer: str = "AdamW"

@@ -13,6 +13,7 @@ from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets import create_dataloader
 from src.datasets_frame import create_frame_dataloader, load_frame_metadata
+from src.mixup_arcface import LossMixup, train_one_epoch_arcface_mixup
 from src.mixup_soft import SoftLabelMixup
 from src.models import create_model
 from src.nms import apply_nms_per_frame
@@ -319,7 +320,7 @@ def set_seed(seed: int = 42, deterministic: bool = True) -> None:
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     os.environ["PYTHONHASHSEED"] = str(seed)
-    
+
     if deterministic:
         # cuDNNの決定的モードを有効化
         torch.backends.cudnn.deterministic = True
@@ -458,14 +459,24 @@ def train_main(cfg, LOGGER):
         if cfg.exp.use_arcface:
             # ArcFace用: CrossEntropyLoss
             criterion = nn.CrossEntropyLoss()
-            mixup_fn = None  # ArcFaceではMixupを使用しない
+            # Loss Mixup（ArcFace対応）
+            if cfg.exp.mixup_alpha > 0:
+                mixup_fn = LossMixup(
+                    alpha=cfg.exp.mixup_alpha,
+                    prob=cfg.exp.mix_prob,
+                )
+                LOGGER.info(
+                    f"Loss Mixup enabled: alpha={cfg.exp.mixup_alpha}, prob={cfg.exp.mix_prob}"
+                )
+            else:
+                mixup_fn = None
         elif cfg.exp.use_frame_dataset:
             # ソフトラベル用: BCEWithLogitsLoss
             criterion = nn.BCEWithLogitsLoss()
             mixup_fn = SoftLabelMixup(
-                mixup_alpha=1.0,
-                cutmix_alpha=1.0,
-                prob=1.0,
+                mixup_alpha=cfg.exp.mixup_alpha,
+                cutmix_alpha=cfg.exp.cutmix_alpha,
+                prob=cfg.exp.mix_prob,
                 switch_prob=0.5,
             )
         else:
@@ -475,9 +486,10 @@ def train_main(cfg, LOGGER):
 
             criterion = SoftTargetCrossEntropy()
             mixup_fn = Mixup(
-                mixup_alpha=0.8,
-                cutmix_alpha=1.0,
+                mixup_alpha=cfg.exp.mixup_alpha,
+                cutmix_alpha=cfg.exp.cutmix_alpha,
                 label_smoothing=0.1,
+                prob=cfg.exp.mix_prob,
                 num_classes=cfg.exp.num_classes,
             )
 
@@ -502,9 +514,15 @@ def train_main(cfg, LOGGER):
 
         for epoch in range(cfg.exp.epochs):
             if cfg.exp.use_arcface:
-                # ArcFace訓練
-                train_loss = train_one_epoch_arcface(
-                    model, train_loader, criterion, optimizer, cfg.exp.device, model_ema
+                # ArcFace訓練（Loss Mixup対応）
+                train_loss = train_one_epoch_arcface_mixup(
+                    model,
+                    train_loader,
+                    criterion,
+                    optimizer,
+                    mixup_fn,
+                    cfg.exp.device,
+                    model_ema,
                 )
                 val_loss, val_acc, val_f1 = validate_arcface(
                     model, val_loader, val_criterion, cfg.exp.device, model_ema
