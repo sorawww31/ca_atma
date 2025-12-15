@@ -26,9 +26,9 @@ class ExpConfig:
     lr: float = 5e-4
     weight_decay: float = 1e-4
 
-    mixup_alpha: float = 1.0
+    mixup_alpha: float = 0.4
     cutmix_alpha: float = 1.0
-    mix_prob: float = 1.0
+    mix_prob: float = 0
     switch_prob: float = 0
 
     optimizer: str = "AdamW"
@@ -88,4 +88,6 @@ class ExpConfig:
     # TTA (Test Time Augmentation) settings
     use_tta: bool = True  # TTAを使用するか
     tta_hflip: bool = True  # 水平フリップTTAを使用するか
-    tta_scales: Optional[list] = field(default_factory=lambda: [0.9, 1.0, 1.1])  # Multi-scaleの倍率リスト（例: [0.9, 1.0, 1.1]）
+    tta_scales: Optional[list] = field(
+        default_factory=lambda: [0.9, 1.0, 1.1]
+    )  # Multi-scaleの倍率リスト（例: [0.9, 1.0, 1.1]）

@@ -11,7 +11,6 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pandas as pd
-from src.nms import apply_nms_per_frame
 from tqdm import tqdm
 
 
@@ -77,7 +76,9 @@ def process_single_frame(args: tuple) -> tuple[str, dict, bool]:
         # パディングが必要な場合（画像端で十分な領域がない場合）
         actual_h, actual_w = crop.shape[:2]
         if actual_w < min_size or actual_h < min_size:
-            padded = np.zeros((max(actual_h, min_size), max(actual_w, min_size), 3), dtype=np.uint8)
+            padded = np.zeros(
+                (max(actual_h, min_size), max(actual_w, min_size), 3), dtype=np.uint8
+            )
             padded[:actual_h, :actual_w] = crop
             crop = padded
 
@@ -88,18 +89,25 @@ def process_single_frame(args: tuple) -> tuple[str, dict, bool]:
         # bboxを相対座標に変換
         bboxes = []
         for _, row in frame_df.iterrows():
-            bboxes.append({
-                "x": int(row["x"] - x_min),
-                "y": int(row["y"] - y_min),
-                "w": int(row["w"]),
-                "h": int(row["h"]),
-                "label_id": int(row["label_id"]),
-            })
+            bboxes.append(
+                {
+                    "x": int(row["x"] - x_min),
+                    "y": int(row["y"] - y_min),
+                    "w": int(row["w"]),
+                    "h": int(row["h"]),
+                    "label_id": int(row["label_id"]),
+                }
+            )
 
         # メタデータ
         metadata = {
             "frame_key": frame_key,
-            "original_region": {"x": x_min, "y": y_min, "w": int(x_max - x_min), "h": int(y_max - y_min)},
+            "original_region": {
+                "x": x_min,
+                "y": y_min,
+                "w": int(x_max - x_min),
+                "h": int(y_max - y_min),
+            },
             "crop_size": {"w": crop.shape[1], "h": crop.shape[0]},
             "bboxes": bboxes,
         }
@@ -130,15 +138,10 @@ def preprocess_frames(
     df = pd.read_csv(csv_path)
     original_length = len(df)
 
-    # NMSを適用
-    if iou_thr < 1.0:
-        df = apply_nms_per_frame(df, iou_thr=iou_thr)
-        LOGGER.info(f"After NMS: {len(df)} bboxes (from {original_length})")
-
     # フレームごとにグループ化
     df["frame_key"] = df.apply(get_frame_key, axis=1)
     grouped = df.groupby("frame_key")
-    
+
     LOGGER.info(f"Processing {len(grouped)} frames with {num_workers} workers...")
 
     # 並列処理用の引数を準備
@@ -157,7 +160,9 @@ def preprocess_frames(
             executor.submit(process_single_frame, args): args[0] for args in args_list
         }
 
-        for future in tqdm(as_completed(futures), total=len(futures), desc="フレーム処理中"):
+        for future in tqdm(
+            as_completed(futures), total=len(futures), desc="フレーム処理中"
+        ):
             frame_key, metadata, success = future.result()
             if success:
                 all_metadata[frame_key] = metadata
@@ -171,7 +176,7 @@ def preprocess_frames(
 
     LOGGER.info(f"Completed: {success_count}/{len(grouped)} frames saved")
     LOGGER.info(f"Metadata saved to: {metadata_path}")
-    
+
     if failed_keys:
         LOGGER.warning(f"Failed frames: {failed_keys[:10]}...")
 

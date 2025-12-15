@@ -167,7 +167,7 @@ class PlayerEmbeddingModel(nn.Module):
 
     def get_embedding(self, x: torch.Tensor) -> torch.Tensor:
         """正規化された埋め込み特徴量を抽出。"""
-        
+
         if self.pooling is not None:
             features = self.backbone.forward_features(x)
             features = self.pooling(features)
@@ -187,70 +187,52 @@ class PlayerEmbeddingModel(nn.Module):
             訓練時（ラベル提供）: 分類損失用のArcFaceロジット
             推論時（ラベルなし）: 正規化された埋め込み
         """
-         # (batch_size, channels, height, width)
+        # (batch_size, channels, height, width)
         if self.pooling is not None:
-            features = self.backbone.forward_features(x) # (batch_size, channels, height, width)
+            features = self.backbone.forward_features(
+                x
+            )  # (batch_size, channels, height, width)
             features = self.pooling(features)
         else:
-            features = self.backbone(x) # (batch_size, channels)
-        embedding = self.embedding(features) # (batch_size, embedding_dim)
+            features = self.backbone(x)  # (batch_size, channels)
+        embedding = self.embedding(features)  # (batch_size, embedding_dim)
 
         if labels is not None:
             # 訓練: ArcFaceロジットを返す
-            return self.arcface(embedding, labels) # (batch_size, num_classes)
+            return self.arcface(embedding, labels)  # (batch_size, num_classes)
         else:
             # 推論: 正規化された埋め込みを返す
-            return F.normalize(embedding, p=2, dim=1) # (batch_size, embedding_dim)
-
-
-class PlayerClassifier(nn.Module):
-    """選手再識別用CNN分類器（従来方式）"""
-
-    def __init__(
-        self,
-        model_name: str = "resnet18",
-        num_classes: int = 11,
-        pretrained: bool = True,
-        img_size: int = 224,
-    ):
-        super().__init__()
-        try:
-            self.backbone = timm.create_model(
-                model_name,
-                pretrained=pretrained,
-                num_classes=num_classes,
-                img_size=img_size,
-            )
-        except (TypeError, Exception) as e:
-            # img_sizeがサポートされていないモデルの場合、img_sizeなしで再試行
-            if "img_size" in str(e) or "unexpected keyword argument" in str(e):
-                self.backbone = timm.create_model(
-                    model_name,
-                    pretrained=pretrained,
-                    num_classes=num_classes,
-                )
-            else:
-                # その他の例外は再発生
-                raise
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.backbone(x)
+            return F.normalize(embedding, p=2, dim=1)  # (batch_size, embedding_dim)
 
 
 class GeM(nn.Module):
     def __init__(self, p=3, eps=1e-6):
-        super(GeM,self).__init__()
-        self.p = nn.Parameter(torch.ones(1)*p)
+        super(GeM, self).__init__()
+        self.p = nn.Parameter(torch.ones(1) * p)
         self.eps = eps
 
     def forward(self, x):
         return self.gem(x, p=self.p, eps=self.eps)
-        
+
     def gem(self, x, p=3, eps=1e-6):
-        return F.avg_pool2d(x.clamp(min=eps).pow(p), (x.size(-2), x.size(-1))).pow(1./p).flatten(1)
-        
+        return (
+            F.avg_pool2d(x.clamp(min=eps).pow(p), (x.size(-2), x.size(-1)))
+            .pow(1.0 / p)
+            .flatten(1)
+        )
+
     def __repr__(self):
-        return self.__class__.__name__ + '(' + 'p=' + '{:.4f}'.format(self.p.data.tolist()[0]) + ', ' + 'eps=' + str(self.eps) + ')'
+        return (
+            self.__class__.__name__
+            + "("
+            + "p="
+            + "{:.4f}".format(self.p.data.tolist()[0])
+            + ", "
+            + "eps="
+            + str(self.eps)
+            + ")"
+        )
+
 
 def create_model(
     model_name: str = "resnet18",
@@ -278,20 +260,12 @@ def create_model(
     Returns:
         作成されたモデル
     """
-    if use_arcface:
-        return PlayerEmbeddingModel(
-            model_name=model_name,
-            embedding_dim=embedding_dim,
-            num_classes=num_classes,
-            pretrained=pretrained,
-            arcface_s=arcface_s,
-            arcface_m=arcface_m,
-            gem_p=3.0,
-        )
-    else:
-        return PlayerClassifier(
-            model_name=model_name,
-            num_classes=num_classes,
-            pretrained=pretrained,
-            img_size=img_size,
-        )
+    return PlayerEmbeddingModel(
+        model_name=model_name,
+        embedding_dim=embedding_dim,
+        num_classes=num_classes,
+        pretrained=pretrained,
+        arcface_s=arcface_s,
+        arcface_m=arcface_m,
+        gem_p=3.0,
+    )
