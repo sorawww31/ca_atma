@@ -167,9 +167,12 @@ class PlayerEmbeddingModel(nn.Module):
 
     def get_embedding(self, x: torch.Tensor) -> torch.Tensor:
         """正規化された埋め込み特徴量を抽出。"""
-        features = self.backbone(x)
+        
         if self.pooling is not None:
+            features = self.backbone.forward_features(x)
             features = self.pooling(features)
+        else:
+            features = self.backbone(x)
         embedding = self.embedding(features)
         return F.normalize(embedding, p=2, dim=1)
 
