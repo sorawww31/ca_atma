@@ -22,8 +22,8 @@ class ExpConfig:
     # 学習設定
     batch_size: int = 128
     num_workers: int = 8
-    epochs: int = 20
-    lr: float = 1e-3
+    epochs: int = 40
+    lr: float = 5e-4
     weight_decay: float = 1e-4
 
     mixup_alpha: float = 1.0
@@ -48,19 +48,20 @@ class ExpConfig:
     wandb_project_name: str = os.getenv("COMPETITION")
     use_wandb: bool = False
     only_predict: bool = False
-    skip_preprocess: bool = False
+    skip_preprocess: bool = True
     nms_iou_thr: float = 1.0
 
     # Frame-based soft label dataset settings
     use_frame_dataset: bool = True  # フレームベースのソフトラベルデータセットを使用
     frame_crop_dir: Path = Path("")  # フレームクロップ画像の保存先
     frame_metadata_path: Path = Path("")  # メタデータJSONのパス
+
     min_visibility: float = 0.1  # bboxの最小可視率（これ以下は無視）
     min_main_visibility: float = 0.5  # 少なくとも1つのbboxがこの可視率以上である必要
-    max_retry: int = 20  # 人が写っていない場合の再クロップ最大試行回数
+    max_retry: int = 100  # 人が写っていない場合の再クロップ最大試行回数
 
     # ArcFace settings
-    use_arcface: bool = False  # ArcFaceを使用するか
+    use_arcface: bool = True  # ArcFaceを使用するか
     embedding_dim: int = 512  # 埋め込みベクトルの次元数
     arcface_s: float = 30.0  # ArcFaceのスケールパラメータ
     arcface_m: float = 0.5  # ArcFaceの角度マージン
@@ -73,17 +74,18 @@ class ExpConfig:
     similarity_threshold: float = 0.5  # 未知選手検出の類似度閾値
 
     # Post-processing settings
-    use_postprocess: bool = False  # 後処理を使用するか
+    use_postprocess: bool = True  # 後処理を使用するか
     per_class_thresholds: Optional[list] = (
         None  # クラス別閾値（Noneの場合はOOFから自動探索）
     )
-    spatial_distance_threshold: float = 100.0  # 同一ID bbox間の最大許容距離（ピクセル）
+    spatial_distance_threshold: float = 200.0  # 同一ID bbox間の最大許容距離（ピクセル）
     use_spatial_validation: bool = False  # 空間整合性検証を使用するか
+
     unknown_label: int = -1  # 未知選手のラベル
     threshold_search_steps: int = 100  # 閾値探索のグリッド数
     gem_p: Optional[float] = None  # GeM poolingのp値
 
     # TTA (Test Time Augmentation) settings
-    use_tta: bool = False  # TTAを使用するか
+    use_tta: bool = True  # TTAを使用するか
     tta_hflip: bool = True  # 水平フリップTTAを使用するか
-    tta_scales: Optional[list] = None  # Multi-scaleの倍率リスト（例: [0.9, 1.0, 1.1]）
+    tta_scales: Optional[list] = [0.9, 1.0, 1.1]  # Multi-scaleの倍率リスト（例: [0.9, 1.0, 1.1]）
