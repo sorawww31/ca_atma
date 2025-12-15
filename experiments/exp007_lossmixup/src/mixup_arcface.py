@@ -1,19 +1,8 @@
-"""ArcFace用のLoss Mixup実装
+"""ArcFace用のLoss Mixup/CutMix実装
 
-Loss Mixupは、画像のMixupを行い、損失を混合比率で加重平均して計算する手法。
-ArcFaceのように、モデルがラベルを必要とする場合に使用できる。
-
-通常のMixupでは:
-    mixed_image = λ * image_a + (1-λ) * image_b
-    mixed_label = λ * one_hot_a + (1-λ) * one_hot_b  # ソフトラベル
-
-Loss Mixupでは:
-    mixed_image = λ * image_a + (1-λ) * image_b
-    logits_a = model(mixed_image, labels_a)  # マージンはlabels_aに適用
-    logits_b = model(mixed_image, labels_b)  # マージンはlabels_bに適用
-    loss = λ * CE(logits_a, labels_a) + (1-λ) * CE(logits_b, labels_b)
-
-これにより、ArcFaceのハードラベル要件を維持しながらMixupの正則化効果を得られる。
+Loss Mixupは画像を線形に混合し、ArcFace出力の損失を混合比率で加重平均する。
+Loss CutMixは矩形領域を入れ替えて同様に2つの損失を重み付けして計算する。
+どちらもArcFaceのようにラベルを必要とする損失に適用できる。
 """
 
 import numpy as np
@@ -22,25 +11,24 @@ import torch.nn as nn
 
 
 class LossMixup:
-    """ArcFace用のLoss Mixup実装クラス
-
-    Args:
-        alpha: Mixupのベータ分布パラメータ（デフォルト: 1.0）
-        prob: Mixupを適用する確率（デフォルト: 1.0）
-    """
+    """ArcFace用のLoss Mixup/CutMixクラス"""
 
     def __init__(
         self,
-        alpha: float = 1.0,
+        mixup_alpha: float = 1.0,
+        cutmix_alpha: float = 0.0,
         prob: float = 1.0,
+        switch_prob: float = 0.0,
     ):
-        self.alpha = alpha
+        self.mixup_alpha = mixup_alpha
+        self.cutmix_alpha = cutmix_alpha
         self.prob = prob
+        self.switch_prob = switch_prob
 
     def __call__(
         self, images: torch.Tensor, labels: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
-        """画像をMixupし、両方のラベルと混合比率を返す
+        """画像をMixup/CutMixし、両方のラベルと混合比率を返す
 
         Args:
             images: 入力画像 [batch_size, C, H, W]
@@ -53,29 +41,72 @@ class LossMixup:
             lam: 混合比率（float）
         """
         batch_size = images.size(0)
+        use_mixup = self.mixup_alpha > 0
+        use_cutmix = self.cutmix_alpha > 0
 
-        # Mixupを適用するかどうか
-        if np.random.random() > self.prob:
-            # Mixupを適用しない場合
+        if np.random.random() > self.prob or (not use_mixup and not use_cutmix):
             return images, labels, labels, 1.0
 
-        # 混合比率をベータ分布からサンプリング
-        if self.alpha > 0:
-            lam = np.random.beta(self.alpha, self.alpha)
-        else:
-            lam = 1.0
+        apply_cutmix = False
+        if use_cutmix and (not use_mixup or np.random.rand() < self.switch_prob):
+            apply_cutmix = True
 
-        # ランダムな順序のインデックスを生成
+        if apply_cutmix:
+            return self._apply_cutmix(images, labels)
+
+        return self._apply_mixup(images, labels)
+
+    def _apply_mixup(
+        self, images: torch.Tensor, labels: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
+        batch_size = images.size(0)
+        lam = (
+            np.random.beta(self.mixup_alpha, self.mixup_alpha)
+            if self.mixup_alpha > 0
+            else 1.0
+        )
         indices = torch.randperm(batch_size, device=images.device)
-
-        # 画像をMixup
         mixed_images = lam * images + (1 - lam) * images[indices]
-
-        # ラベルを取得
         labels_a = labels
         labels_b = labels[indices]
+        return mixed_images, labels_a, labels_b, float(lam)
 
-        return mixed_images, labels_a, labels_b, lam
+    def _apply_cutmix(
+        self, images: torch.Tensor, labels: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
+        batch_size = images.size(0)
+        # ランダムに並び替えたインデックスを取得
+        indices = torch.randperm(batch_size, device=images.device)
+        # 混合比率を計算
+        lam = (
+            np.random.beta(self.cutmix_alpha, self.cutmix_alpha)
+            if self.cutmix_alpha > 0
+            else 1.0
+        )
+        bbx1, bby1, bbx2, bby2 = self._rand_bbox(images.size(), lam)
+        mixed_images = images.clone()
+        mixed_images[:, :, bby1:bby2, bbx1:bbx2] = images[
+            indices, :, bby1:bby2, bbx1:bbx2
+        ]
+        h, w = images.size(2), images.size(3)
+        lam = 1 - ((bbx2 - bbx1) * (bby2 - bby1) / (h * w))
+        labels_a = labels
+        labels_b = labels[indices]
+        return mixed_images, labels_a, labels_b, float(lam)
+
+    @staticmethod
+    def _rand_bbox(size: torch.Size, lam: float) -> tuple[int, int, int, int]:
+        _, _, h, w = size
+        cut_rat = np.sqrt(max(0.0, 1.0 - lam))
+        cut_w = max(1, int(w * cut_rat))
+        cut_h = max(1, int(h * cut_rat))
+        cx = np.random.randint(w)
+        cy = np.random.randint(h)
+        bbx1 = np.clip(cx - cut_w // 2, 0, w)
+        bby1 = np.clip(cy - cut_h // 2, 0, h)
+        bbx2 = np.clip(cx + cut_w // 2, 0, w)
+        bby2 = np.clip(cy + cut_h // 2, 0, h)
+        return int(bbx1), int(bby1), int(bbx2), int(bby2)
 
 
 def train_one_epoch_arcface_mixup(
@@ -87,17 +118,17 @@ def train_one_epoch_arcface_mixup(
     device: str,
     model_ema=None,
 ) -> float:
-    """1エポック分の学習（ArcFace + Loss Mixup対応）
+    """1エポック分の学習（ArcFace + Loss Mixup/CutMix対応）
 
-    Loss Mixupでは、Mixupされた画像に対して2つのラベルでそれぞれ
-    ArcFaceの出力を計算し、損失を混合比率で加重平均する。
+    Mixup/CutMix後の画像に対して2つのラベルでArcFace出力を計算し、
+    損失を混合比率で加重平均する。
 
     Args:
         model: ArcFaceモデル
         loader: データローダー
         criterion: 損失関数（CrossEntropyLoss）
         optimizer: オプティマイザ
-        mixup_fn: Loss Mixup関数
+        mixup_fn: Loss Mixup/CutMix関数
         device: デバイス
         model_ema: EMAモデル（オプション）
 

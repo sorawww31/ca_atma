@@ -459,14 +459,22 @@ def train_main(cfg, LOGGER):
         if cfg.exp.use_arcface:
             # ArcFace用: CrossEntropyLoss
             criterion = nn.CrossEntropyLoss()
-            # Loss Mixup（ArcFace対応）
-            if cfg.exp.mixup_alpha > 0:
+            # Loss Mixup/CutMix（ArcFace対応）
+            if cfg.exp.mix_prob > 0 and (
+                cfg.exp.mixup_alpha > 0 or cfg.exp.cutmix_alpha > 0
+            ):
                 mixup_fn = LossMixup(
-                    alpha=cfg.exp.mixup_alpha,
+                    mixup_alpha=cfg.exp.mixup_alpha,
+                    cutmix_alpha=cfg.exp.cutmix_alpha,
                     prob=cfg.exp.mix_prob,
+                    switch_prob=cfg.exp.switch_prob,
                 )
                 LOGGER.info(
-                    f"Loss Mixup enabled: alpha={cfg.exp.mixup_alpha}, prob={cfg.exp.mix_prob}"
+                    "Loss Mixup/CutMix enabled: mixup_alpha=%s, cutmix_alpha=%s, prob=%s, switch_prob=%s",
+                    cfg.exp.mixup_alpha,
+                    cfg.exp.cutmix_alpha,
+                    cfg.exp.mix_prob,
+                    cfg.exp.switch_prob,
                 )
             else:
                 mixup_fn = None
