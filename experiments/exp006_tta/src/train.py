@@ -306,18 +306,26 @@ def validate(
     return total_loss / num_samples, accuracy, macro_f1
 
 
-def set_seed(seed: int = 42) -> None:
+def set_seed(seed: int = 42, deterministic: bool = True) -> None:
     """
     乱数シードを設定する
 
     Args:
         seed: シード値（デフォルト: 42）
+        deterministic: 決定的モードを有効にするか（再現性重視、若干遅くなる）
     """
     random.seed(seed)
     np.random.seed(seed)
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     os.environ["PYTHONHASHSEED"] = str(seed)
+    
+    if deterministic:
+        # cuDNNの決定的モードを有効化
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        # PyTorch 1.8+の決定的アルゴリズム設定
+        torch.use_deterministic_algorithms(True, warn_only=True)
 
 
 def get_frame_key(row: pd.Series) -> str:

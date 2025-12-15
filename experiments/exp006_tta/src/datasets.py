@@ -1,5 +1,6 @@
 """選手再識別用データセット"""
 
+import random
 from pathlib import Path
 
 import albumentations as A
@@ -9,6 +10,16 @@ import pandas as pd
 import torch
 from albumentations.pytorch import ToTensorV2
 from torch.utils.data import Dataset
+
+
+def worker_init_fn(worker_id: int) -> None:
+    """DataLoaderのワーカー初期化関数（再現性確保用）
+    
+    各ワーカーで異なるが決定的なシードを設定する。
+    """
+    worker_seed = torch.initial_seed() % 2**32
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
 
 
 def get_image_path(row: pd.Series, image_dir: Path) -> Path:
@@ -219,6 +230,10 @@ def create_dataloader(
             transform=transform,
         )
 
+    # 再現性のためのgeneratorを作成
+    generator = torch.Generator()
+    generator.manual_seed(42)
+    
     return torch.utils.data.DataLoader(
         dataset,
         batch_size=batch_size,
@@ -228,4 +243,6 @@ def create_dataloader(
         drop_last=is_train,
         persistent_workers=num_workers > 0,
         prefetch_factor=2 if num_workers > 0 else None,
+        worker_init_fn=worker_init_fn if num_workers > 0 else None,
+        generator=generator,
     )
