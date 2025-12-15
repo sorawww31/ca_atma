@@ -216,6 +216,62 @@ def compute_prototypes(
 
 
 @torch.no_grad()
+def compute_oof_predictions(
+    model: nn.Module,
+    val_loader: torch.utils.data.DataLoader,
+    prototypes: torch.Tensor,
+    device: str,
+    model_ema: ModelEmaV3 = None,
+) -> dict:
+    """検証データのOOF予測（類似度）を計算する。
+
+    クラス別閾値最適化のために、検証データの埋め込みを抽出し、
+    プロトタイプとのコサイン類似度を計算して保存する。
+
+    Args:
+        model: ArcFaceモデル
+        val_loader: 検証データローダー
+        prototypes: [num_classes, embedding_dim] クラスプロトタイプ
+        device: デバイス
+        model_ema: EMAモデル（オプション）
+
+    Returns:
+        以下を含む辞書:
+        - similarities: [N_val, num_classes] 類似度行列
+        - labels: [N_val] 正解ラベル
+    """
+    eval_model = model_ema.module if model_ema is not None else model
+    eval_model.eval()
+
+    all_embeddings = []
+    all_labels = []
+
+    for batch in val_loader:
+        images = batch["image"].to(device, non_blocking=True)
+        labels = batch["label"]
+
+        # 埋め込みを抽出
+        embeddings = eval_model.get_embedding(images)
+        all_embeddings.append(embeddings.cpu())
+        all_labels.append(labels)
+
+    all_embeddings = torch.cat(all_embeddings, dim=0)
+    all_labels = torch.cat(all_labels, dim=0)
+
+    # 埋め込みを正規化
+    all_embeddings = F.normalize(all_embeddings, p=2, dim=1)
+    prototypes_norm = F.normalize(prototypes, p=2, dim=1)
+
+    # コサイン類似度を計算
+    similarities = F.linear(all_embeddings, prototypes_norm)
+
+    return {
+        "similarities": similarities.numpy(),
+        "labels": all_labels.numpy(),
+    }
+
+
+@torch.no_grad()
 def validate(
     model: nn.Module,
     loader: torch.utils.data.DataLoader,
@@ -373,6 +429,7 @@ def train_main(cfg, LOGGER):
             embedding_dim=cfg.exp.embedding_dim,
             arcface_s=cfg.exp.arcface_s,
             arcface_m=cfg.exp.arcface_m,
+            gem_p=cfg.exp.gem_p,
         )
         model = model.to(cfg.exp.device)
         LOGGER.info(
@@ -519,6 +576,22 @@ def train_main(cfg, LOGGER):
             torch.save(prototype_data, prototype_path)
             LOGGER.info(f"Prototypes saved: {prototype_path}")
             LOGGER.info(f"Prototype shape: {prototype_data['prototypes'].shape}")
+
+            # OOF予測を計算（クラス別閾値最適化用）
+            LOGGER.info("Computing OOF predictions for threshold optimization...")
+            oof_data = compute_oof_predictions(
+                model,
+                val_loader,
+                prototype_data["prototypes"],
+                cfg.exp.device,
+                model_ema=None,  # ベストモデルに既に読み込み済み
+            )
+
+            # OOF予測を保存
+            oof_path = cfg.env.exp_output_dir / f"oof_fold_{fold}.pt"
+            torch.save(oof_data, oof_path)
+            LOGGER.info(f"OOF predictions saved: {oof_path}")
+            LOGGER.info(f"OOF similarities shape: {oof_data['similarities'].shape}")
 
         LOGGER.info(
             f"[Fold {fold + 1}] Training completed. Best accuracy: {best_acc:.4f}, Best F1: {best_f1:.4f}"

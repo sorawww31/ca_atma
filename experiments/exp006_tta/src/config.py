@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Optional
 
 from dotenv import load_dotenv
 
@@ -70,3 +71,19 @@ class ExpConfig:
 
     # Inference settings (ArcFace mode)
     similarity_threshold: float = 0.5  # 未知選手検出の類似度閾値
+
+    # Post-processing settings
+    use_postprocess: bool = False  # 後処理を使用するか
+    per_class_thresholds: Optional[list] = (
+        None  # クラス別閾値（Noneの場合はOOFから自動探索）
+    )
+    spatial_distance_threshold: float = 100.0  # 同一ID bbox間の最大許容距離（ピクセル）
+    use_spatial_validation: bool = False  # 空間整合性検証を使用するか
+    unknown_label: int = -1  # 未知選手のラベル
+    threshold_search_steps: int = 100  # 閾値探索のグリッド数
+    gem_p: Optional[float] = None  # GeM poolingのp値
+
+    # TTA (Test Time Augmentation) settings
+    use_tta: bool = False  # TTAを使用するか
+    tta_hflip: bool = True  # 水平フリップTTAを使用するか
+    tta_scales: Optional[list] = None  # Multi-scaleの倍率リスト（例: [0.9, 1.0, 1.1]）

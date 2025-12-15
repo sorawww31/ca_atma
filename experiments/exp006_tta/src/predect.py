@@ -9,6 +9,10 @@ import torch.nn.functional as F
 import torch.utils.data
 from src.datasets import create_dataloader
 from src.models import create_model
+from src.postprocess import (
+    compute_similarities_from_embeddings,
+    run_postprocess_pipeline,
+)
 
 
 
@@ -73,6 +77,68 @@ def extract_embeddings(
     return torch.cat(embeddings, dim=0)
 
 
+@torch.no_grad()
+def extract_embeddings_tta(
+    model: torch.nn.Module,
+    loader: torch.utils.data.DataLoader,
+    device: str,
+    use_hflip: bool = True,
+    scales: list = None,
+) -> torch.Tensor:
+    """TTA付きで画像から埋め込みベクトルを抽出する。
+
+    Args:
+        model: モデル
+        loader: データローダー
+        device: デバイス
+        use_hflip: 水平フリップTTAを使用するか
+        scales: Multi-scaleのスケール倍率リスト（例: [0.9, 1.0, 1.1]）
+
+    Returns:
+        平均化された埋め込みベクトル [N, embedding_dim]
+    """
+    model.eval()
+    
+    if scales is None:
+        scales = [1.0]  # デフォルトはスケーリングなし
+    
+    all_embeddings = []
+    
+    for batch in loader:
+        images = batch["image"].to(device, non_blocking=True)
+        batch_size = images.size(0)
+        
+        # 各TTAから埋め込みを収集
+        tta_embeddings = []
+        
+        for scale in scales:
+            # スケーリング
+            if scale != 1.0:
+                orig_size = images.shape[-2:]
+                new_size = (int(orig_size[0] * scale), int(orig_size[1] * scale))
+                scaled_images = F.interpolate(images, size=new_size, mode='bilinear', align_corners=False)
+                # 元のサイズに戻す（中央クロップ的な効果）
+                scaled_images = F.interpolate(scaled_images, size=orig_size, mode='bilinear', align_corners=False)
+            else:
+                scaled_images = images
+            
+            # Original
+            emb = model.get_embedding(scaled_images)
+            tta_embeddings.append(emb)
+            
+            # Horizontal Flip
+            if use_hflip:
+                flipped_images = torch.flip(scaled_images, dims=[-1])  # 水平フリップ
+                emb_flip = model.get_embedding(flipped_images)
+                tta_embeddings.append(emb_flip)
+        
+        # TTAの平均を取る
+        avg_emb = torch.stack(tta_embeddings, dim=0).mean(dim=0)
+        all_embeddings.append(avg_emb.cpu())
+    
+    return torch.cat(all_embeddings, dim=0)
+
+
 def predict_with_prototypes(
     embeddings: torch.Tensor,
     prototypes: torch.Tensor,
@@ -128,6 +194,7 @@ def inference_main(cfg, LOGGER):
             embedding_dim=cfg.exp.embedding_dim if cfg.exp.use_arcface else 512,
             arcface_s=cfg.exp.arcface_s if cfg.exp.use_arcface else 30.0,
             arcface_m=cfg.exp.arcface_m if cfg.exp.use_arcface else 0.5,
+            gem_p=cfg.exp.gem_p,
         )
         model.load_state_dict(
             torch.load(model_path, map_location=cfg.exp.device, weights_only=True)
@@ -173,8 +240,18 @@ def inference_main(cfg, LOGGER):
         # 各モデルで埋め込みを抽出して平均
         all_embeddings = []
         for i, model in enumerate(models):
-            LOGGER.info(f"Extracting embeddings with model {i + 1}/{len(models)}")
-            embeddings = extract_embeddings(model, test_side_loader, cfg.exp.device)
+            if cfg.exp.use_tta:
+                LOGGER.info(f"Extracting embeddings with TTA (model {i + 1}/{len(models)})")
+                embeddings = extract_embeddings_tta(
+                    model,
+                    test_side_loader,
+                    cfg.exp.device,
+                    use_hflip=cfg.exp.tta_hflip,
+                    scales=cfg.exp.tta_scales,
+                )
+            else:
+                LOGGER.info(f"Extracting embeddings (model {i + 1}/{len(models)})")
+                embeddings = extract_embeddings(model, test_side_loader, cfg.exp.device)
             all_embeddings.append(embeddings)
 
         # 埋め込みの平均を取る
@@ -183,15 +260,59 @@ def inference_main(cfg, LOGGER):
         avg_embeddings = F.normalize(avg_embeddings, p=2, dim=1)
         LOGGER.info(f"Average embeddings shape: {avg_embeddings.shape}")
 
-        # プロトタイプとの類似度で予測
-        preds = predict_with_prototypes(
-            avg_embeddings,
-            avg_prototypes,
-            threshold=cfg.exp.similarity_threshold,
-        )
-        
+        # 類似度行列を計算
+        similarities = compute_similarities_from_embeddings(avg_embeddings, avg_prototypes)
+        LOGGER.info(f"Similarities shape: {similarities.shape}")
+
+        if cfg.exp.use_postprocess:
+            # 後処理パイプラインを使用
+            LOGGER.info("Using post-processing pipeline")
+
+            # OOFデータを読み込み（クラス別閾値最適化用）
+            oof_paths = list(cfg.env.exp_output_dir.glob("oof_fold_*.pt"))
+            oof_similarities = None
+            oof_labels = None
+
+            if oof_paths:
+                all_oof_sims = []
+                all_oof_labels = []
+                for oof_path in oof_paths:
+                    oof_data = torch.load(oof_path, map_location="cpu", weights_only=False)
+                    all_oof_sims.append(oof_data["similarities"])
+                    all_oof_labels.append(oof_data["labels"])
+                    LOGGER.info(f"Loaded OOF: {oof_path.name}")
+
+                # 全foldのOOFを結合
+                oof_similarities = np.concatenate(all_oof_sims, axis=0)
+                oof_labels = np.concatenate(all_oof_labels, axis=0)
+                LOGGER.info(f"OOF data: {oof_similarities.shape[0]} samples")
+            else:
+                LOGGER.warning("OOF files not found, using default thresholds")
+
+            # 後処理パイプラインを実行
+            preds, thresholds = run_postprocess_pipeline(
+                similarities=similarities,
+                bbox_df=test_df,
+                oof_similarities=oof_similarities,
+                oof_labels=oof_labels,
+                per_class_thresholds=cfg.exp.per_class_thresholds,
+                use_spatial_validation=cfg.exp.use_spatial_validation,
+                spatial_distance_threshold=cfg.exp.spatial_distance_threshold,
+                threshold_search_steps=cfg.exp.threshold_search_steps,
+                unknown_label=cfg.exp.unknown_label,
+                logger=LOGGER,
+            )
+            preds = preds.tolist()
+        else:
+            # 従来モード: 単一閾値での予測
+            preds = predict_with_prototypes(
+                avg_embeddings,
+                avg_prototypes,
+                threshold=cfg.exp.similarity_threshold,
+            )
+
         # 未知選手（-1）の数をログ
-        unknown_count = sum(1 for p in preds if p == -1)
+        unknown_count = sum(1 for p in preds if p == cfg.exp.unknown_label)
         LOGGER.info(f"Unknown players detected: {unknown_count}/{len(preds)}")
     else:
         # 従来モード: 確率ベースの予測
