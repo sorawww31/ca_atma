@@ -117,8 +117,9 @@ def train_one_epoch_arcface_mixup(
     mixup_fn: LossMixup,
     device: str,
     model_ema=None,
+    scaler: torch.amp.GradScaler = None,
 ) -> float:
-    """1エポック分の学習（ArcFace + Loss Mixup/CutMix対応）
+    """1エポック分の学習（ArcFace + Loss Mixup/CutMix対応 + AMP）
 
     Mixup/CutMix後の画像に対して2つのラベルでArcFace出力を計算し、
     損失を混合比率で加重平均する。
@@ -131,6 +132,7 @@ def train_one_epoch_arcface_mixup(
         mixup_fn: Loss Mixup/CutMix関数
         device: デバイス
         model_ema: EMAモデル（オプション）
+        scaler: GradScaler（AMP用、Noneの場合はAMP無効）
 
     Returns:
         平均損失
@@ -138,10 +140,11 @@ def train_one_epoch_arcface_mixup(
     model.train()
     total_loss = 0.0
     num_samples = 0
+    use_amp = scaler is not None
 
     for batch in loader:
-        images = batch["image"].to(device)
-        labels = batch["label"].to(device)
+        images = batch["image"].to(device, non_blocking=True)
+        labels = batch["label"].to(device, non_blocking=True)
 
         # Mixupを適用
         if mixup_fn is not None:
@@ -149,22 +152,29 @@ def train_one_epoch_arcface_mixup(
         else:
             mixed_images, labels_a, labels_b, lam = images, labels, labels, 1.0
 
-        optimizer.zero_grad()
+        optimizer.zero_grad(set_to_none=True)
 
-        if lam == 1.0:
-            # Mixupなし：標準のArcFace forward
-            outputs = model(mixed_images, labels_a)
-            loss = criterion(outputs, labels_a)
+        # AMP: autocastでFP16計算
+        with torch.amp.autocast(device_type="cuda", enabled=use_amp):
+            if lam == 1.0:
+                # Mixupなし：標準のArcFace forward
+                outputs = model(mixed_images, labels_a)
+                loss = criterion(outputs, labels_a)
+            else:
+                # Loss Mixup: 2つのラベルでそれぞれ損失を計算し、加重平均
+                outputs_a = model(mixed_images, labels_a)
+                outputs_b = model(mixed_images, labels_b)
+                loss = lam * criterion(outputs_a, labels_a) + (1 - lam) * criterion(
+                    outputs_b, labels_b
+                )
+
+        if use_amp:
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
         else:
-            # Loss Mixup: 2つのラベルでそれぞれ損失を計算し、加重平均
-            outputs_a = model(mixed_images, labels_a)
-            outputs_b = model(mixed_images, labels_b)
-            loss = lam * criterion(outputs_a, labels_a) + (1 - lam) * criterion(
-                outputs_b, labels_b
-            )
-
-        loss.backward()
-        optimizer.step()
+            loss.backward()
+            optimizer.step()
 
         # EMAを更新
         if model_ema is not None:

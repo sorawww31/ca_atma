@@ -38,13 +38,13 @@ def train_one_epoch_soft(
     num_samples = 0
 
     for batch in loader:
-        images = batch["image"].to(device)
-        labels = batch["label"].to(device)
+        images = batch["image"].to(device, non_blocking=True)
+        labels = batch["label"].to(device, non_blocking=True)
 
         if mixup_fn is not None:
             images, labels = mixup_fn(images, labels)
 
-        optimizer.zero_grad()
+        optimizer.zero_grad(set_to_none=True)
         outputs = model(images)
         loss = criterion(outputs, labels)
         loss.backward()
@@ -82,10 +82,10 @@ def train_one_epoch_arcface(
     num_samples = 0
 
     for batch in loader:
-        images = batch["image"].to(device)
-        labels = batch["label"].to(device)
+        images = batch["image"].to(device, non_blocking=True)
+        labels = batch["label"].to(device, non_blocking=True)
 
-        optimizer.zero_grad()
+        optimizer.zero_grad(set_to_none=True)
         # ArcFaceモデルはラベルを受け取ってマージン付きロジットを返す
         outputs = model(images, labels)
         loss = criterion(outputs, labels)
@@ -132,8 +132,8 @@ def validate_arcface(
     all_labels = []
 
     for batch in loader:
-        images = batch["image"].to(device)
-        labels = batch["label"].to(device)
+        images = batch["image"].to(device, non_blocking=True)
+        labels = batch["label"].to(device, non_blocking=True)
 
         # ArcFaceモデルはラベルを渡してマージン付きロジットを取得
         outputs = eval_model(images, labels)
@@ -193,8 +193,8 @@ def validate_arcface_iou_stratified(
 
     for batch in loader:
         # images: [B, 6, C, H, W]
-        images = batch["images"].to(device)
-        labels = batch["labels"].to(device)
+        images = batch["images"].to(device, non_blocking=True)
+        labels = batch["labels"].to(device, non_blocking=True)
         B, num_crops, C, H, W = images.shape
 
         # 全クロップをフラットにして推論
@@ -400,8 +400,8 @@ def validate(
     all_labels = []
 
     for batch in loader:
-        images = batch["image"].to(device)
-        labels = batch["label"].to(device)
+        images = batch["image"].to(device, non_blocking=True)
+        labels = batch["label"].to(device, non_blocking=True)
         outputs = model(images)
         loss = criterion(outputs, labels)
 
@@ -658,10 +658,13 @@ def train_main(cfg, LOGGER):
         best_model_ema_state = None
         best_epoch = 0
 
+        # AMP用GradScaler
+        scaler = torch.amp.GradScaler("cuda")
+
         for epoch in range(cfg.exp.epochs):
             f1_str = None
             if cfg.exp.use_arcface:
-                # ArcFace訓練（Loss Mixup対応）
+                # ArcFace訓練（Loss Mixup対応 + AMP）
                 train_loss = train_one_epoch_arcface_mixup(
                     model,
                     train_loader,
@@ -670,6 +673,7 @@ def train_main(cfg, LOGGER):
                     mixup_fn,
                     cfg.exp.device,
                     model_ema,
+                    scaler,
                 )
                 if cfg.exp.use_multi_crop_val:
                     val_loss, val_acc, val_f1, f1_str = validate_arcface_iou_stratified(

@@ -315,16 +315,18 @@ class IoUStratifiedValidationDataset(Dataset):
         img_shape: tuple,
         target_iou_min: float,
         target_iou_max: float,
-        max_attempts: int = 200,
+        max_attempts: int = 50,
     ) -> tuple:
-        """特定のIoU範囲を狙ってbboxを生成
+        """特定のIoU範囲を狙ってbboxを生成（高速版）
+
+        解析的にターゲットIoUに近いクロップを計算し、少数の試行で完了する。
 
         Args:
             bbox: (x, y, w, h) オリジナルのbbox
             img_shape: (height, width) 画像のサイズ
             target_iou_min: 目標IoUの最小値
             target_iou_max: 目標IoUの最大値
-            max_attempts: 最大試行回数
+            max_attempts: 最大試行回数（フォールバック用）
 
         Returns:
             (x, y, w, h, actual_iou) 生成したクロップのbboxと実際のIoU
@@ -336,14 +338,34 @@ class IoUStratifiedValidationDataset(Dataset):
         if target_iou_min >= 1.0:
             return (x, y, w, h, 1.0)
 
-        for _ in range(max_attempts):
-            # 面積スケール: 控えめに 0.85 ~ 1.15
-            area_scale = np.random.uniform(0.85, 1.15)
-            target_area = w * h * area_scale
+        # ターゲットIoUの中央値を目指す
+        target_iou = (target_iou_min + target_iou_max) / 2
 
-            # アスペクト比: 控えめに 0.9 ~ 1.1
+        # 解析的アプローチ: IoUからクロップサイズを逆算
+        # IoU = intersection / union
+        # 同じ位置で面積を変えた場合: IoU ≈ min(A1,A2) / max(A1,A2)
+        # -> 面積を (1/target_iou) 倍にすると大体 target_iou になる
+
+        bbox_area = w * h
+
+        # 最大10回の試行で済むよう最適化
+        for attempt in range(max_attempts):
+            # 面積スケールを計算（target_iouに基づく）
+            # IoU ≈ 1 / scale のため、scale ≈ 1 / target_iou に近い範囲で調整
+            if attempt < 10:
+                # 最初の10回: ターゲットに近い値を探す
+                # 面積を少し変えて位置をずらすことでIoUを調整
+                scale_base = 1.0 + (1.0 - target_iou) * 0.5  # 1.0 ~ 1.25程度
+                area_scale = np.random.uniform(scale_base * 0.9, scale_base * 1.1)
+            else:
+                # 10回以降: より広い範囲で試行
+                area_scale = np.random.uniform(0.8, 1.3)
+
+            target_area = bbox_area * area_scale
+
+            # アスペクト比を維持しつつわずかに変動
             orig_aspect = w / h if h > 0 else 1.0
-            aspect_scale = np.random.uniform(0.9, 1.1)
+            aspect_scale = np.random.uniform(0.95, 1.05)
             new_aspect = orig_aspect * aspect_scale
 
             # 新しいクロップサイズを計算
@@ -354,21 +376,15 @@ class IoUStratifiedValidationDataset(Dataset):
             new_w = max(1, min(new_w, img_w))
             new_h = max(1, min(new_h, img_h))
 
-            # 位置ずれ: bboxサイズの ±30%
+            # 位置ずれ: target_iouに基づいて動的に調整
+            # IoUが低いほど大きくずらす
+            shift_factor = (1.0 - target_iou) * 0.8  # 0.0 ~ 0.4程度
             cx, cy = x + w // 2, y + h // 2
-            max_shift_x = int(w * 0.3)
-            max_shift_y = int(h * 0.3)
+            max_shift_x = max(1, int(w * shift_factor))
+            max_shift_y = max(1, int(h * shift_factor))
 
-            shift_x = (
-                np.random.randint(-max_shift_x, max_shift_x + 1)
-                if max_shift_x > 0
-                else 0
-            )
-            shift_y = (
-                np.random.randint(-max_shift_y, max_shift_y + 1)
-                if max_shift_y > 0
-                else 0
-            )
+            shift_x = np.random.randint(-max_shift_x, max_shift_x + 1)
+            shift_y = np.random.randint(-max_shift_y, max_shift_y + 1)
 
             new_cx = cx + shift_x
             new_cy = cy + shift_y
@@ -386,43 +402,13 @@ class IoUStratifiedValidationDataset(Dataset):
             if target_iou_min <= actual_iou <= target_iou_max:
                 return (new_x, new_y, new_w, new_h, actual_iou)
 
-        # max_attempts回試行しても条件を満たさなかった場合
-        # 条件を少し緩和して再試行（±0.05の範囲拡大）
-        relaxed_min = max(0.0, target_iou_min - 0.05)
-        relaxed_max = min(1.0, target_iou_max + 0.05)
+        # フォールバック: 緩和した条件で1回だけ再試行
+        relaxed_min = max(0.0, target_iou_min - 0.1)
+        relaxed_max = min(1.0, target_iou_max + 0.1)
 
-        for _ in range(max_attempts // 2):
-            area_scale = np.random.uniform(0.8, 1.2)
-            target_area = w * h * area_scale
-            orig_aspect = w / h if h > 0 else 1.0
-            aspect_scale = np.random.uniform(0.85, 1.15)
-            new_aspect = orig_aspect * aspect_scale
-            new_h = int(np.sqrt(target_area / new_aspect))
-            new_w = int(new_h * new_aspect)
-            new_w = max(1, min(new_w, img_w))
-            new_h = max(1, min(new_h, img_h))
-            cx, cy = x + w // 2, y + h // 2
-            max_shift_x = int(w * 0.4)
-            max_shift_y = int(h * 0.4)
-            shift_x = (
-                np.random.randint(-max_shift_x, max_shift_x + 1)
-                if max_shift_x > 0
-                else 0
-            )
-            shift_y = (
-                np.random.randint(-max_shift_y, max_shift_y + 1)
-                if max_shift_y > 0
-                else 0
-            )
-            new_cx = cx + shift_x
-            new_cy = cy + shift_y
-            new_x = new_cx - new_w // 2
-            new_y = new_cy - new_h // 2
-            new_x = max(0, min(new_x, img_w - new_w))
-            new_y = max(0, min(new_y, img_h - new_h))
-            actual_iou = compute_iou(bbox, (new_x, new_y, new_w, new_h))
-            if relaxed_min <= actual_iou <= relaxed_max:
-                return (new_x, new_y, new_w, new_h, actual_iou)
+        # 最後の試行結果がリラックスした条件を満たすか確認
+        if relaxed_min <= actual_iou <= relaxed_max:
+            return (new_x, new_y, new_w, new_h, actual_iou)
 
         # フォールバック: オリジナルbboxを返す（IoU=1.0）
         return (x, y, w, h, 1.0)
