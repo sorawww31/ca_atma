@@ -10,10 +10,10 @@ from hydra.core.config_store import ConfigStore
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import OmegaConf
 from src.config import ExpConfig
-from src.predect import inference_main
+from src.predictor import inference_main
 from src.preprocess import preprocess_crops
 from src.preprocess_frames import preprocess_frames
-from src.train import train_main
+from src.trainer import train_main
 
 from utils.env import EnvConfig
 from utils.logger import get_logger
@@ -70,7 +70,7 @@ def init_directories(cfg: Config):
     cfg.exp.frame_metadata_path = cfg.exp.frame_crop_dir / "frame_metadata.json"
 
     # IoU層別検証クロップのパス
-    cfg.exp.preprocessed_iou_dir = cfg.exp.crop_dir / "val_iou"
+    cfg.exp.preprocessed_iou_dir = cfg.exp.crop_dir / "val_6Iou"
 
     return cfg
 
@@ -139,9 +139,6 @@ def main(
         if cfg.exp.use_multi_crop_val and not cfg.exp.skip_preprocess:
             from src.datasets_frame import load_frame_metadata
             from src.preprocess_iou_crops import preprocess_iou_crops
-
-            # 出力ディレクトリ設定
-            cfg.exp.preprocessed_iou_dir = cfg.exp.crop_dir / "val_6Iou"
 
             # frame_metadataを読み込み
             frame_metadata = load_frame_metadata(cfg.exp.frame_metadata_path)

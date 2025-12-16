@@ -1,0 +1,428 @@
+"""訓練パイプライン管理クラス
+
+train.pyから抽出した訓練/検証/プロトタイプ計算ロジック。
+"""
+
+import pandas as pd
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import torch.utils.data
+import wandb
+from sklearn.metrics import f1_score
+from sklearn.model_selection import StratifiedGroupKFold
+from src.datasets_frame import create_frame_dataloader, load_frame_metadata
+from src.datasets_player import (
+    create_dataloader,
+    create_preprocessed_iou_val_dataloader,
+)
+from src.mixup_arcface import LossMixup, train_one_epoch_arcface_mixup
+from src.models import create_model
+from src.nms import apply_nms_per_frame
+from src.utils import get_frame_key, get_optimizer, set_seed
+from timm.utils import ModelEmaV3
+
+
+class Trainer:
+    """訓練パイプラインを管理するクラス"""
+
+    IOU_LEVEL_NAMES = ["iou_1.0", "iou_0.9", "iou_0.8", "iou_0.7", "iou_0.6", "iou_0.5"]
+    NUM_IOU_LEVELS = 6
+
+    def __init__(self, cfg, logger):
+        self.cfg = cfg
+        self.logger = logger
+        self.device = cfg.exp.device
+
+    def run(self):
+        """訓練メインループ"""
+        set_seed(self.cfg.exp.seed)
+
+        # データ読み込み
+        train_df = pd.read_csv(self.cfg.env.input_dir / "train_meta.csv")
+        self.logger.info(f"Train samples: {len(train_df)}")
+        train_df = apply_nms_per_frame(train_df, iou_thr=self.cfg.exp.nms_iou_thr)
+        self.logger.info(f"Train samples after NMS: {len(train_df)}")
+
+        # フレームメタデータ
+        if self.cfg.exp.use_frame_dataset:
+            self.frame_metadata = load_frame_metadata(self.cfg.exp.frame_metadata_path)
+            self.logger.info(
+                f"Loaded frame metadata: {len(self.frame_metadata)} frames"
+            )
+            train_df["frame_key"] = train_df.apply(get_frame_key, axis=1)
+
+        # Cross-validation
+        train_df["group"] = train_df["quarter"]
+        sgkf = StratifiedGroupKFold(
+            n_splits=self.cfg.exp.n_splits, shuffle=True, random_state=self.cfg.exp.seed
+        )
+
+        for fold, (train_idx, val_idx) in enumerate(
+            sgkf.split(train_df, train_df["label_id"], train_df["group"])
+        ):
+            if fold not in self.cfg.exp.folds:
+                continue
+
+            self._train_fold(train_df, train_idx, val_idx, fold)
+
+    def _train_fold(self, train_df, train_idx, val_idx, fold):
+        """単一foldの訓練"""
+        train_data = train_df.iloc[train_idx]
+        val_data = train_df.iloc[val_idx]
+
+        self._log_fold_info(train_data, val_data, fold)
+
+        # データローダー
+        train_loader = self._create_train_loader(train_data)
+        val_loader = self._create_val_loader(val_data)
+
+        # モデル
+        model = self._create_model()
+        model_ema = self._create_ema(model)
+
+        # 損失・オプティマイザ
+        criterion = nn.CrossEntropyLoss()
+        mixup_fn = self._create_mixup()
+        optimizer, scheduler = get_optimizer(
+            model,
+            self.cfg.exp.optimizer,
+            self.cfg.exp.scheduler,
+            self.cfg.exp.lr,
+            self.cfg.exp.weight_decay,
+            self.cfg.exp.epochs,
+            self.cfg.exp.num_warmup_steps,
+        )
+
+        # 訓練ループ
+        best_f1 = 0.0
+        best_acc = 0.0
+        best_model_state = None
+        best_epoch = 0
+        scaler = torch.amp.GradScaler("cuda")
+
+        for epoch in range(self.cfg.exp.epochs):
+            train_loss = train_one_epoch_arcface_mixup(
+                model,
+                train_loader,
+                criterion,
+                optimizer,
+                mixup_fn,
+                self.device,
+                model_ema,
+                scaler,
+            )
+            val_loss, val_acc, val_f1, f1_str = self._validate_iou_stratified(
+                model,
+                val_loader,
+                criterion,
+                model_ema,
+                epoch,
+            )
+            scheduler.step()
+
+            self._log_epoch(
+                epoch, train_loss, val_loss, val_acc, val_f1, f1_str, optimizer
+            )
+
+            if val_f1 > best_f1:
+                best_f1 = val_f1
+                best_acc = val_acc
+                best_model_state = {
+                    k: v.cpu().clone() for k, v in model.state_dict().items()
+                }
+                best_epoch = epoch
+
+        # 保存
+        self._save_model(best_model_state, fold, best_acc, best_f1, best_epoch)
+        model.load_state_dict(best_model_state)
+        self._save_prototypes(model, train_df, fold)
+        self._save_oof(model, val_loader, fold)
+
+        self.logger.info(
+            f"[Fold {fold + 1}] Training completed. Best accuracy: {best_acc:.4f}, Best F1: {best_f1:.4f}"
+        )
+
+    def _log_fold_info(self, train_data, val_data, fold):
+        """Fold情報をログ"""
+        train_labels = set(train_data["label_id"].unique())
+        val_labels = set(val_data["label_id"].unique())
+        unseen = val_labels - train_labels
+        if unseen:
+            self.logger.warning(
+                f"注意: 学習データに含まれない選手が検証データに {len(unseen)} 人います。"
+            )
+        self.logger.info(
+            f"[Fold {fold + 1}] Train: {len(train_data)}, Validation: {len(val_data)}"
+        )
+        self.logger.info(f"Validation quarters: {val_data['quarter'].unique()}")
+
+    def _create_train_loader(self, train_data):
+        """訓練ローダー作成"""
+        train_frame_keys = set(train_data["frame_key"].unique())
+        train_metadata = {
+            k: v for k, v in self.frame_metadata.items() if k in train_frame_keys
+        }
+        self.logger.info(f"Train frames: {len(train_metadata)}")
+
+        return create_frame_dataloader(
+            metadata_dict=train_metadata,
+            crop_dir=self.cfg.exp.frame_crop_dir,
+            img_size=self.cfg.exp.img_size,
+            num_classes=self.cfg.exp.num_classes,
+            batch_size=self.cfg.exp.batch_size,
+            num_workers=self.cfg.exp.num_workers,
+            is_train=True,
+            min_visibility=self.cfg.exp.min_visibility,
+            min_main_visibility=self.cfg.exp.min_main_visibility,
+            max_retry=self.cfg.exp.max_retry,
+            use_hard_label=self.cfg.exp.use_arcface,
+            seed=self.cfg.exp.seed,
+        )
+
+    def _create_val_loader(self, val_data):
+        """検証ローダー作成"""
+        if self.cfg.exp.preprocessed_iou_dir is None:
+            raise ValueError("use_multi_crop_val=True requires preprocessed_iou_dir.")
+
+        self.logger.info(
+            f"Using preprocessed IoU crops from: {self.cfg.exp.preprocessed_iou_dir}"
+        )
+        return create_preprocessed_iou_val_dataloader(
+            df=val_data,
+            preprocessed_dir=self.cfg.exp.preprocessed_iou_dir,
+            img_size=self.cfg.exp.img_size,
+            batch_size=self.cfg.exp.batch_size,
+            num_workers=self.cfg.exp.num_workers,
+            seed=self.cfg.exp.seed,
+        )
+
+    def _create_model(self):
+        """モデル作成"""
+        model = create_model(
+            model_name=self.cfg.exp.model_name,
+            num_classes=self.cfg.exp.num_classes,
+            pretrained=self.cfg.exp.pretrained,
+            img_size=self.cfg.exp.img_size,
+            use_arcface=self.cfg.exp.use_arcface,
+            embedding_dim=self.cfg.exp.embedding_dim,
+            arcface_s=self.cfg.exp.arcface_s,
+            arcface_m=self.cfg.exp.arcface_m,
+            gem_p=self.cfg.exp.gem_p,
+        )
+        model = model.to(self.device)
+        self.logger.info(
+            f"Using model: {self.cfg.exp.model_name}, ArcFace: {self.cfg.exp.use_arcface}"
+        )
+        return model
+
+    def _create_ema(self, model):
+        """EMA作成"""
+        if self.cfg.exp.use_arcface and self.cfg.exp.use_ema:
+            model_ema = ModelEmaV3(
+                model, decay=self.cfg.exp.ema_decay, device=self.device
+            )
+            self.logger.info(f"EMA enabled with decay: {self.cfg.exp.ema_decay}")
+            return model_ema
+        return None
+
+    def _create_mixup(self):
+        """Mixup作成"""
+        if self.cfg.exp.mix_prob > 0 and (
+            self.cfg.exp.mixup_alpha > 0 or self.cfg.exp.cutmix_alpha > 0
+        ):
+            mixup_fn = LossMixup(
+                mixup_alpha=self.cfg.exp.mixup_alpha,
+                cutmix_alpha=self.cfg.exp.cutmix_alpha,
+                prob=self.cfg.exp.mix_prob,
+                switch_prob=self.cfg.exp.switch_prob,
+            )
+            self.logger.info(
+                f"Loss Mixup/CutMix enabled: mixup={self.cfg.exp.mixup_alpha}, "
+                f"cutmix={self.cfg.exp.cutmix_alpha}, prob={self.cfg.exp.mix_prob}"
+            )
+            return mixup_fn
+        return None
+
+    @torch.no_grad()
+    def _validate_iou_stratified(self, model, loader, criterion, model_ema, epoch_idx):
+        """IoU層別検証"""
+        eval_model = model_ema.module if model_ema is not None else model
+        eval_model.eval()
+
+        total_loss = 0.0
+        num_samples = 0
+        all_preds_per_iou = [[] for _ in range(self.NUM_IOU_LEVELS)]
+        all_labels = []
+        avg_preds = []
+
+        for batch in loader:
+            images = batch["images"].to(self.device, non_blocking=True)
+            labels = batch["labels"].to(self.device, non_blocking=True)
+            B, num_crops, C, H, W = images.shape
+
+            images_flat = images.view(B * num_crops, C, H, W)
+            embeddings = eval_model.get_embedding(images_flat)
+            embeddings = embeddings.view(B, num_crops, -1)
+
+            for iou_idx in range(self.NUM_IOU_LEVELS):
+                iou_embeddings = embeddings[:, iou_idx, :]
+                outputs = eval_model.arcface(iou_embeddings, labels)
+                _, preds = outputs.max(1)
+                all_preds_per_iou[iou_idx].extend(preds.cpu().numpy())
+
+            avg_embeddings = embeddings.mean(dim=1)
+            outputs = eval_model.arcface(avg_embeddings, labels)
+            loss = criterion(outputs, labels)
+
+            total_loss += loss.item() * B
+            _, preds = outputs.max(1)
+            avg_preds.extend(preds.cpu().numpy())
+            num_samples += B
+            all_labels.extend(labels.cpu().numpy())
+
+        avg_f1 = f1_score(all_labels, avg_preds, average="macro")
+        iou_f1_scores = {
+            name: f1_score(all_labels, all_preds_per_iou[i], average="macro")
+            for i, name in enumerate(self.IOU_LEVEL_NAMES)
+        }
+
+        f1_str = f"[Epoch {epoch_idx}] F1: avg={avg_f1:.4f}"
+        for name in self.IOU_LEVEL_NAMES:
+            f1_str += f", {name}={iou_f1_scores[name]:.4f}"
+
+        correct = sum(1 for p, l in zip(avg_preds, all_labels) if p == l)
+        accuracy = correct / num_samples
+
+        return total_loss / num_samples, accuracy, avg_f1, f1_str
+
+    def _log_epoch(
+        self, epoch, train_loss, val_loss, val_acc, val_f1, f1_str, optimizer
+    ):
+        """エポックログ"""
+        wandb.log(
+            {
+                "val_acc": val_acc,
+                "val_f1": val_f1,
+                "val_loss": val_loss,
+                "train_loss": train_loss,
+                "lr": optimizer.param_groups[0]["lr"],
+            }
+        )
+        self.logger.info(
+            f"[Epoch {epoch}] Train Loss: {train_loss:.4f}, Val Loss: {val_loss:.4f}, "
+            f"Val Acc: {val_acc:.4f}, Val F1: {val_f1:.4f}"
+        )
+        if f1_str:
+            self.logger.info(f1_str)
+
+    def _save_model(self, state, fold, acc, f1, epoch):
+        """モデル保存"""
+        path = self.cfg.env.exp_output_dir / f"{self.cfg.exp.model_name}_{fold}.pth"
+        torch.save(state, path)
+        self.logger.info(
+            f"[Fold {fold + 1} Epoch {epoch}] Best model saved! Acc: {acc:.4f}, F1: {f1:.4f}"
+        )
+
+    def _save_prototypes(self, model, train_df, fold):
+        """プロトタイプ保存"""
+        self.logger.info("Computing prototypes from training data...")
+
+        crop_dir = self.cfg.exp.crop_dir / "train" if self.cfg.exp.use_crops else None
+        full_train_loader = create_dataloader(
+            train_df,
+            self.cfg.exp.image_dir,
+            self.cfg.exp.img_size,
+            self.cfg.exp.batch_size,
+            self.cfg.exp.num_workers,
+            is_train=False,
+            crop_dir=crop_dir,
+            seed=self.cfg.exp.seed,
+        )
+
+        prototype_data = self._compute_prototypes(model, full_train_loader)
+        path = self.cfg.env.exp_output_dir / f"prototypes_{fold}.pt"
+        torch.save(prototype_data, path)
+        self.logger.info(f"Prototypes saved: {path}")
+        self.logger.info(f"Prototype shape: {prototype_data['prototypes'].shape}")
+
+    @torch.no_grad()
+    def _compute_prototypes(self, model, loader):
+        """プロトタイプ計算"""
+        model.eval()
+        all_embeddings = []
+        all_labels = []
+
+        for batch in loader:
+            images = batch["image"].to(self.device, non_blocking=True)
+            labels = batch["label"]
+            embeddings = model.get_embedding(images)
+            all_embeddings.append(embeddings.cpu())
+            all_labels.append(labels)
+
+        all_embeddings = torch.cat(all_embeddings, dim=0)
+        all_labels = torch.cat(all_labels, dim=0)
+
+        embedding_dim = all_embeddings.shape[1]
+        prototypes = torch.zeros(self.cfg.exp.num_classes, embedding_dim)
+
+        for c in range(self.cfg.exp.num_classes):
+            mask = all_labels == c
+            if mask.sum() > 0:
+                prototype = all_embeddings[mask].mean(dim=0)
+                prototypes[c] = F.normalize(prototype, p=2, dim=0)
+
+        return {
+            "prototypes": prototypes,
+            "all_embeddings": all_embeddings,
+            "all_labels": all_labels,
+        }
+
+    def _save_oof(self, model, val_loader, fold):
+        """OOF予測保存"""
+        self.logger.info("Computing OOF predictions for threshold optimization...")
+
+        prototype_path = self.cfg.env.exp_output_dir / f"prototypes_{fold}.pt"
+        prototype_data = torch.load(
+            prototype_path, map_location="cpu", weights_only=False
+        )
+
+        oof_data = self._compute_oof(model, val_loader, prototype_data["prototypes"])
+        path = self.cfg.env.exp_output_dir / f"oof_fold_{fold}.pt"
+        torch.save(oof_data, path)
+        self.logger.info(f"OOF predictions saved: {path}")
+        self.logger.info(f"OOF similarities shape: {oof_data['similarities'].shape}")
+
+    @torch.no_grad()
+    def _compute_oof(self, model, val_loader, prototypes):
+        """OOF予測計算"""
+        model.eval()
+        all_embeddings = []
+        all_labels = []
+
+        for batch in val_loader:
+            images = batch["images"].to(self.device, non_blocking=True)
+            labels = batch["labels"]
+            B, num_crops, C, H, W = images.shape
+
+            images_flat = images.view(B * num_crops, C, H, W)
+            embeddings = model.get_embedding(images_flat)
+            embeddings = embeddings.view(B, num_crops, -1).mean(dim=1)
+
+            all_embeddings.append(embeddings.cpu())
+            all_labels.append(labels)
+
+        all_embeddings = torch.cat(all_embeddings, dim=0)
+        all_labels = torch.cat(all_labels, dim=0)
+
+        all_embeddings = F.normalize(all_embeddings, p=2, dim=1)
+        prototypes_norm = F.normalize(prototypes, p=2, dim=1)
+        similarities = F.linear(all_embeddings, prototypes_norm)
+
+        return {"similarities": similarities.numpy(), "labels": all_labels.numpy()}
+
+
+def train_main(cfg, logger):
+    """訓練メイン関数（後方互換性のため維持）"""
+    trainer = Trainer(cfg, logger)
+    trainer.run()
