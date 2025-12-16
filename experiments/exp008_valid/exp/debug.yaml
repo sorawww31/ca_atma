@@ -4,4 +4,5 @@ defaults:
 model_name: tf_efficientnetv2_b3.in21k_ft_in1k
 
 
-mix_prob: 0
+debug: true
+use_multi_crop_val: true

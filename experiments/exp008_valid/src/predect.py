@@ -5,7 +5,7 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 import torch.utils.data
-from src.datasets import create_dataloader
+from src.datasets_player import create_dataloader
 from src.models import create_model
 from src.postprocess import (
     compute_similarities_from_embeddings,

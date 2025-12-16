@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import hydra
+import wandb
 from dotenv import load_dotenv
 from hydra.core.config_store import ConfigStore
 from hydra.core.hydra_config import HydraConfig
@@ -14,7 +15,6 @@ from src.preprocess import preprocess_crops
 from src.preprocess_frames import preprocess_frames
 from src.train import train_main
 
-import wandb
 from utils.env import EnvConfig
 from utils.logger import get_logger
 
@@ -67,6 +67,17 @@ def init_directories(cfg: Config):
     return cfg
 
 
+def debug_cfg(cfg):
+    if cfg.exp.debug:
+        cfg.exp.epochs = 3
+        cfg.exp.model_name = "resnet18"
+        cfg.exp.batch_size = 16
+        cfg.exp.mix_prob = 0
+        cfg.exp.folds = [0]
+        cfg.exp.use_wandb = False
+    return cfg
+
+
 @hydra.main(version_base=None, config_path=".", config_name="config")
 def main(
     cfg: Config,
@@ -76,6 +87,9 @@ def main(
     exp_name = f"{Path(sys.argv[0]).parent.name}/{HydraConfig.get().runtime.choices.exp}"  # e.g. 000_sample/default
 
     cfg = init_directories(cfg)
+    if cfg.exp.debug:
+        cfg = debug_cfg(cfg)
+
     output_dir = cfg.env.exp_output_dir
     LOGGER = get_logger(__name__, output_dir)
     log_config(cfg)
@@ -121,4 +135,3 @@ def main(
 
 if __name__ == "__main__":
     main()
-

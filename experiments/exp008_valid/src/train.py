@@ -12,8 +12,8 @@ import torch.utils.data
 import wandb
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
-from src.datasets import create_dataloader, create_val_dataloader
 from src.datasets_frame import create_frame_dataloader, load_frame_metadata
+from src.datasets_player import create_dataloader, create_iou_stratified_val_dataloader
 from src.mixup_arcface import LossMixup, train_one_epoch_arcface_mixup
 from src.mixup_soft import SoftLabelMixup
 from src.models import create_model
@@ -152,36 +152,45 @@ def validate_arcface(
 
 
 @torch.no_grad()
-def validate_arcface_multicrop(
+def validate_arcface_iou_stratified(
     model: nn.Module,
     loader: torch.utils.data.DataLoader,
     criterion: nn.Module,
     device: str,
     model_ema: ModelEmaV3 = None,
+    epoch_idx: int = None,
 ) -> tuple[float, float, float]:
-    """マルチクロップ検証: 複数クロップのembedding平均で評価
+    """IoU層別検証: 6つのIoUレベルで個別にF1を計算 + 平均embeddingでも評価
 
     Args:
         model: ArcFaceモデル
-        loader: create_val_dataloaderで作成したマルチクロップローダー
+        loader: create_iou_stratified_val_dataloaderで作成したローダー
         criterion: 損失関数
         device: デバイス
         model_ema: EMAモデル（オプション）
 
     Returns:
-        (平均損失, 精度, マクロF1スコア)
+        (平均損失, 精度, 平均F1スコア)
     """
     eval_model = model_ema.module if model_ema is not None else model
     eval_model.eval()
 
+    # IoUレベル名
+    IOU_LEVEL_NAMES = ["iou_1.0", "iou_0.9", "iou_0.8", "iou_0.7", "iou_0.6", "iou_0.5"]
+    NUM_IOU_LEVELS = 6
+
     total_loss = 0.0
-    correct = 0
     num_samples = 0
-    all_preds = []
+
+    # 各IoUレベルごとの予測を蓄積
+    all_preds_per_iou = [[] for _ in range(NUM_IOU_LEVELS)]
     all_labels = []
 
+    # 平均embedding用
+    avg_preds = []
+
     for batch in loader:
-        # images: [B, num_crops, C, H, W]
+        # images: [B, 6, C, H, W]
         images = batch["images"].to(device)
         labels = batch["labels"].to(device)
         B, num_crops, C, H, W = images.shape
@@ -192,25 +201,45 @@ def validate_arcface_multicrop(
         # embeddingを取得
         embeddings = eval_model.get_embedding(images_flat)
 
-        # 人物ごとに平均 [B * num_crops, dim] -> [B, num_crops, dim] -> [B, dim]
-        embeddings = embeddings.view(B, num_crops, -1).mean(dim=1)
+        # reshapeして [B, 6, dim]
+        embeddings = embeddings.view(B, num_crops, -1)
 
-        # 平均embeddingで分類（ArcFaceヘッドを使用）
-        outputs = eval_model.arc_margin(embeddings, labels)
+        # 各IoUレベルで個別に予測
+        for iou_idx in range(NUM_IOU_LEVELS):
+            iou_embeddings = embeddings[:, iou_idx, :]  # [B, dim]
+            outputs = eval_model.arcface(iou_embeddings, labels)
+            _, preds = outputs.max(1)
+            all_preds_per_iou[iou_idx].extend(preds.cpu().numpy())
+
+        # 平均embeddingで予測
+        avg_embeddings = embeddings.mean(dim=1)  # [B, dim]
+        outputs = eval_model.arcface(avg_embeddings, labels)
         loss = criterion(outputs, labels)
 
         total_loss += loss.item() * B
         _, preds = outputs.max(1)
-        correct += (preds == labels).sum().item()
+        avg_preds.extend(preds.cpu().numpy())
         num_samples += B
 
-        all_preds.extend(preds.cpu().numpy())
         all_labels.extend(labels.cpu().numpy())
 
-    accuracy = correct / num_samples
-    macro_f1 = f1_score(all_labels, all_preds, average="macro")
+    # F1スコアを計算
+    # 平均embedding
+    avg_f1 = f1_score(all_labels, avg_preds, average="macro")
 
-    return total_loss / num_samples, accuracy, macro_f1
+    # 各IoUレベル
+    iou_f1_scores = {}
+    for iou_idx, name in enumerate(IOU_LEVEL_NAMES):
+        iou_f1 = f1_score(all_labels, all_preds_per_iou[iou_idx], average="macro")
+        iou_f1_scores[name] = iou_f1
+
+    # LOGGERで7つのF1を出力
+    f1_str = None
+    # 精度（平均embeddingベース）
+    correct = sum(1 for pred, label in zip(avg_preds, all_labels) if pred == label)
+    accuracy = correct / num_samples
+
+    return total_loss / num_samples, accuracy, avg_f1, f1_str
 
 
 @torch.no_grad()
@@ -240,6 +269,7 @@ def compute_prototypes(
         - all_embeddings: [N, embedding_dim] 全埋め込みのテンソル
         - all_labels: [N] 全ラベルのテンソル
     """
+
     eval_model = model_ema.module if model_ema is not None else model
     eval_model.eval()
 
@@ -284,6 +314,7 @@ def compute_oof_predictions(
     prototypes: torch.Tensor,
     device: str,
     model_ema: ModelEmaV3 = None,
+    use_multi_crop: bool = False,
 ) -> dict:
     """検証データのOOF予測（類似度）を計算する。
 
@@ -296,6 +327,7 @@ def compute_oof_predictions(
         prototypes: [num_classes, embedding_dim] クラスプロトタイプ
         device: デバイス
         model_ema: EMAモデル（オプション）
+        use_multi_crop: IoU層別マルチクロップを使用するか
 
     Returns:
         以下を含む辞書:
@@ -309,11 +341,24 @@ def compute_oof_predictions(
     all_labels = []
 
     for batch in val_loader:
-        images = batch["image"].to(device, non_blocking=True)
-        labels = batch["label"]
+        if use_multi_crop:
+            # IoU層別ローダー: images [B, 6, C, H, W], labels [B]
+            images = batch["images"].to(device, non_blocking=True)
+            labels = batch["labels"]
+            B, num_crops, C, H, W = images.shape
 
-        # 埋め込みを抽出
-        embeddings = eval_model.get_embedding(images)
+            # 全クロップをフラットにして推論
+            images_flat = images.view(B * num_crops, C, H, W)
+            embeddings = eval_model.get_embedding(images_flat)
+
+            # 6クロップの平均embedding [B * 6, dim] -> [B, 6, dim] -> [B, dim]
+            embeddings = embeddings.view(B, num_crops, -1).mean(dim=1)
+        else:
+            # 通常のPlayerDataset: image [B, C, H, W], label [B]
+            images = batch["image"].to(device, non_blocking=True)
+            labels = batch["label"]
+            embeddings = eval_model.get_embedding(images)
+
         all_embeddings.append(embeddings.cpu())
         all_labels.append(labels)
 
@@ -387,7 +432,7 @@ def set_seed(seed: int = 42, deterministic: bool = True) -> None:
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
         # PyTorch 1.8+の決定的アルゴリズム設定
-        torch.use_deterministic_algorithms(True, warn_only=True)
+        # torch.use_deterministic_algorithms(True, warn_only=True)
 
 
 def get_frame_key(row: pd.Series) -> str:
@@ -479,19 +524,23 @@ def train_main(cfg, LOGGER):
 
         # 検証データローダー作成
         if cfg.exp.use_multi_crop_val:
-            # マルチクロップ検証（テストデータとの乖離を減らす）
-            val_loader = create_val_dataloader(
-                val_data,
-                cfg.exp.image_dir,
-                cfg.exp.img_size,
-                cfg.exp.batch_size,
-                cfg.exp.num_workers,
-                num_crops=cfg.exp.val_num_crops,
-                min_iou=cfg.exp.val_min_iou,
-                area_scale_range=cfg.exp.val_area_scale_range,
+            # IoU層別クロップ検証（テストデータとの乖離を減らす）
+            # 検証用のframe_keyを抽出
+            val_frame_keys = set(val_data["frame_key"].unique())
+            val_metadata = {
+                k: v for k, v in frame_metadata.items() if k in val_frame_keys
+            }
+            LOGGER.info(f"Validation frames: {len(val_metadata)}")
+
+            val_loader = create_iou_stratified_val_dataloader(
+                metadata_dict=val_metadata,
+                crop_dir=cfg.exp.frame_crop_dir,
+                img_size=cfg.exp.img_size,
+                batch_size=cfg.exp.batch_size,
+                num_workers=cfg.exp.num_workers,
             )
             LOGGER.info(
-                f"Using multi-crop validation: {cfg.exp.val_num_crops} crops per person"
+                "Using IoU-stratified validation: 6 IoU levels (1.0, 0.9, 0.8, 0.7, 0.6, 0.5)"
             )
         else:
             # 従来のPlayerDataset
@@ -611,8 +660,13 @@ def train_main(cfg, LOGGER):
                     model_ema,
                 )
                 if cfg.exp.use_multi_crop_val:
-                    val_loss, val_acc, val_f1 = validate_arcface_multicrop(
-                        model, val_loader, val_criterion, cfg.exp.device, model_ema
+                    val_loss, val_acc, val_f1, f1_str = validate_arcface_iou_stratified(
+                        model,
+                        val_loader,
+                        val_criterion,
+                        cfg.exp.device,
+                        model_ema,
+                        epoch,
                     )
                 else:
                     val_loss, val_acc, val_f1 = validate_arcface(
@@ -639,6 +693,8 @@ def train_main(cfg, LOGGER):
             LOGGER.info(
                 f"[Epoch {epoch}] Train Loss: {train_loss:.4f}, Val Loss: {val_loss:.4f}, Val Acc: {val_acc:.4f}, Val F1: {val_f1:.4f}"
             )
+            if f1_str is not None:
+                LOGGER.info(f1_str)
 
             if val_f1 > best_f1:
                 best_acc = val_acc
@@ -702,6 +758,7 @@ def train_main(cfg, LOGGER):
                 prototype_data["prototypes"],
                 cfg.exp.device,
                 model_ema=None,  # ベストモデルに既に読み込み済み
+                use_multi_crop=cfg.exp.use_multi_crop_val,
             )
 
             # OOF予測を保存

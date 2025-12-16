@@ -229,45 +229,65 @@ def compute_iou(box1: tuple, box2: tuple) -> float:
     return intersection / union if union > 0 else 0.0
 
 
-class ValidationPlayerDataset(Dataset):
-    """検証用: 1人の人物に対して複数のクロップを生成
+class IoUStratifiedValidationDataset(Dataset):
+    """検証用: 1人の人物に対して6つのIoUレベルのクロップを生成
 
-    FrameDatasetと同様のアプローチで、オンザフライで多様なクロップを生成する。
-    各クロップはオリジナルのbboxとのIoU >= min_iouを満たす。
+    各クロップはオリジナルのbboxとの異なるIoUを持つ:
+    - IoU = 1.0 (オリジナル)
+    - IoU ≈ 0.9 (0.85 ~ 0.95)
+    - IoU ≈ 0.8 (0.75 ~ 0.85)
+    - IoU ≈ 0.7 (0.65 ~ 0.75)
+    - IoU ≈ 0.6 (0.55 ~ 0.65)
+    - IoU ≈ 0.5 (0.50 ~ 0.55)
     """
+
+    IOU_LEVELS = [
+        (1.0, 1.0, "iou_1.0"),  # 完全一致
+        (0.85, 0.95, "iou_0.9"),
+        (0.75, 0.85, "iou_0.8"),
+        (0.65, 0.75, "iou_0.7"),
+        (0.55, 0.65, "iou_0.6"),
+        (0.50, 0.55, "iou_0.5"),
+    ]
 
     def __init__(
         self,
-        df: pd.DataFrame,
-        image_dir: Path,
+        metadata_dict: dict,
+        crop_dir: Path,
         transform: A.Compose,
-        num_crops: int = 5,
-        min_iou: float = 0.5,
-        area_scale_range: tuple = (0.75, 1.25),
         cache_images: bool = False,
     ):
         """
         Args:
-            df: データフレーム（x, y, w, h, label_idを含む）
-            image_dir: 画像ディレクトリ
-            transform: augmentation
-            num_crops: 1人あたりのクロップ数
-            min_iou: クロップの最小IoU
-            area_scale_range: 面積スケール範囲 (min_scale, max_scale)
+            metadata_dict: {frame_key: metadata} の辞書（FrameDatasetと同じ形式）
+            crop_dir: クロップ画像が保存されているディレクトリ
+            transform: 画像変換
             cache_images: 画像をキャッシュするか
         """
-        self.original_indices = df.index.tolist()
-        self.df = df.reset_index(drop=True)
-        self.image_dir = Path(image_dir)
+        # metadataから個別のbboxエントリを展開
+        self.entries = []
+        for frame_key, meta in metadata_dict.items():
+            for bbox_info in meta["bboxes"]:
+                self.entries.append(
+                    {
+                        "frame_key": frame_key,
+                        "x": bbox_info["x"],
+                        "y": bbox_info["y"],
+                        "w": bbox_info["w"],
+                        "h": bbox_info["h"],
+                        "label_id": bbox_info["label_id"],
+                        "img_w": meta["crop_size"]["w"],
+                        "img_h": meta["crop_size"]["h"],
+                    }
+                )
+
+        self.crop_dir = Path(crop_dir)
         self.transform = transform
-        self.num_crops = num_crops
-        self.min_iou = min_iou
-        self.area_scale_range = area_scale_range
         self.cache_images = cache_images
         self.image_cache = {}
 
     def __len__(self) -> int:
-        return len(self.df)
+        return len(self.entries)
 
     def _load_image(self, img_path: Path) -> np.ndarray:
         """キャッシュ付き画像読み込み"""
@@ -284,32 +304,41 @@ class ValidationPlayerDataset(Dataset):
 
         return img
 
-    def _generate_valid_crop(
-        self, bbox: tuple, img_shape: tuple, max_attempts: int = 100
+    def _generate_crop_with_target_iou(
+        self,
+        bbox: tuple,
+        img_shape: tuple,
+        target_iou_min: float,
+        target_iou_max: float,
+        max_attempts: int = 200,
     ) -> tuple:
-        """IoU >= min_iou かつ面積制約を満たすクロップを生成
+        """特定のIoU範囲を狙ってbboxを生成
 
         Args:
             bbox: (x, y, w, h) オリジナルのbbox
             img_shape: (height, width) 画像のサイズ
+            target_iou_min: 目標IoUの最小値
+            target_iou_max: 目標IoUの最大値
             max_attempts: 最大試行回数
 
         Returns:
-            (x, y, w, h) 生成したクロップのbbox
+            (x, y, w, h, actual_iou) 生成したクロップのbboxと実際のIoU
         """
         x, y, w, h = bbox
         img_h, img_w = img_shape
-        orig_area = w * h
-        min_scale, max_scale = self.area_scale_range
+
+        # IoU = 1.0 の場合はオリジナルをそのまま返す
+        if target_iou_min >= 1.0:
+            return (x, y, w, h, 1.0)
 
         for _ in range(max_attempts):
-            # ランダムに面積スケールを決定
-            area_scale = np.random.uniform(min_scale, max_scale)
-            target_area = orig_area * area_scale
+            # 面積スケール: 控えめに 0.85 ~ 1.15
+            area_scale = np.random.uniform(0.85, 1.15)
+            target_area = w * h * area_scale
 
-            # ランダムにアスペクト比を決定（オリジナルの0.8~1.2倍）
+            # アスペクト比: 控えめに 0.9 ~ 1.1
             orig_aspect = w / h if h > 0 else 1.0
-            aspect_scale = np.random.uniform(0.8, 1.2)
+            aspect_scale = np.random.uniform(0.9, 1.1)
             new_aspect = orig_aspect * aspect_scale
 
             # 新しいクロップサイズを計算
@@ -317,14 +346,13 @@ class ValidationPlayerDataset(Dataset):
             new_w = int(new_h * new_aspect)
 
             # 画像サイズを超えないよう調整
-            new_w = min(new_w, img_w)
-            new_h = min(new_h, img_h)
+            new_w = max(1, min(new_w, img_w))
+            new_h = max(1, min(new_h, img_h))
 
-            # クロップ位置をランダムに決定（オリジナルbboxとの重なりを考慮）
-            # オリジナルbboxの中心を基準に、ある程度のずれを許容
+            # 位置ずれ: bboxサイズの ±30%
             cx, cy = x + w // 2, y + h // 2
-            max_shift_x = int(w * 0.5)
-            max_shift_y = int(h * 0.5)
+            max_shift_x = int(w * 0.3)
+            max_shift_y = int(h * 0.3)
 
             shift_x = (
                 np.random.randint(-max_shift_x, max_shift_x + 1)
@@ -348,42 +376,76 @@ class ValidationPlayerDataset(Dataset):
             new_y = max(0, min(new_y, img_h - new_h))
 
             # IoUを計算
-            iou = compute_iou(bbox, (new_x, new_y, new_w, new_h))
+            actual_iou = compute_iou(bbox, (new_x, new_y, new_w, new_h))
 
-            if iou >= self.min_iou:
-                return (new_x, new_y, new_w, new_h)
+            if target_iou_min <= actual_iou <= target_iou_max:
+                return (new_x, new_y, new_w, new_h, actual_iou)
 
-        # max_attempts回試行してもIoU条件を満たさなかった場合、
-        # パディング付きのオリジナルbboxを返す
-        pad_w = int(w * 0.1)
-        pad_h = int(h * 0.1)
-        fallback_x = max(0, x - pad_w)
-        fallback_y = max(0, y - pad_h)
-        fallback_w = min(img_w - fallback_x, w + 2 * pad_w)
-        fallback_h = min(img_h - fallback_y, h + 2 * pad_h)
+        # max_attempts回試行しても条件を満たさなかった場合
+        # 条件を少し緩和して再試行（±0.05の範囲拡大）
+        relaxed_min = max(0.0, target_iou_min - 0.05)
+        relaxed_max = min(1.0, target_iou_max + 0.05)
 
-        return (fallback_x, fallback_y, fallback_w, fallback_h)
+        for _ in range(max_attempts // 2):
+            area_scale = np.random.uniform(0.8, 1.2)
+            target_area = w * h * area_scale
+            orig_aspect = w / h if h > 0 else 1.0
+            aspect_scale = np.random.uniform(0.85, 1.15)
+            new_aspect = orig_aspect * aspect_scale
+            new_h = int(np.sqrt(target_area / new_aspect))
+            new_w = int(new_h * new_aspect)
+            new_w = max(1, min(new_w, img_w))
+            new_h = max(1, min(new_h, img_h))
+            cx, cy = x + w // 2, y + h // 2
+            max_shift_x = int(w * 0.4)
+            max_shift_y = int(h * 0.4)
+            shift_x = (
+                np.random.randint(-max_shift_x, max_shift_x + 1)
+                if max_shift_x > 0
+                else 0
+            )
+            shift_y = (
+                np.random.randint(-max_shift_y, max_shift_y + 1)
+                if max_shift_y > 0
+                else 0
+            )
+            new_cx = cx + shift_x
+            new_cy = cy + shift_y
+            new_x = new_cx - new_w // 2
+            new_y = new_cy - new_h // 2
+            new_x = max(0, min(new_x, img_w - new_w))
+            new_y = max(0, min(new_y, img_h - new_h))
+            actual_iou = compute_iou(bbox, (new_x, new_y, new_w, new_h))
+            if relaxed_min <= actual_iou <= relaxed_max:
+                return (new_x, new_y, new_w, new_h, actual_iou)
+
+        # フォールバック: オリジナルbboxを返す（IoU=1.0）
+        return (x, y, w, h, 1.0)
 
     def __getitem__(self, idx: int) -> dict:
-        row = self.df.iloc[idx]
+        entry = self.entries[idx]
+        frame_key = entry["frame_key"]
 
-        # 全体画像を読み込み
-        img_path = get_image_path(row, self.image_dir)
+        # クロップ画像を読み込み
+        img_path = self.crop_dir / f"{frame_key}.jpg"
         img = self._load_image(img_path)
         img_h, img_w = img.shape[:2]
 
         # オリジナルのbbox
-        x, y, w, h = int(row["x"]), int(row["y"]), int(row["w"]), int(row["h"])
-        bbox = (x, y, w, h)
+        bbox = (entry["x"], entry["y"], entry["w"], entry["h"])
 
-        # 複数のクロップを生成
+        # 6つのIoUレベルでクロップを生成
         crops = []
-        for _ in range(self.num_crops):
-            # IoU条件を満たすクロップを生成
-            crop_bbox = self._generate_valid_crop(bbox, (img_h, img_w))
-            cx, cy, cw, ch = crop_bbox
+        ious = []
+        for target_min, target_max, _ in self.IOU_LEVELS:
+            crop_x, crop_y, crop_w, crop_h, actual_iou = (
+                self._generate_crop_with_target_iou(
+                    bbox, (img_h, img_w), target_min, target_max
+                )
+            )
 
-            crop = img[cy : cy + ch, cx : cx + cw]
+            # クロップを取得
+            crop = img[crop_y : crop_y + crop_h, crop_x : crop_x + crop_w]
 
             # 変換を適用
             if self.transform:
@@ -391,74 +453,63 @@ class ValidationPlayerDataset(Dataset):
                 crop = transformed["image"]
 
             crops.append(crop)
+            ious.append(actual_iou)
 
-        # [num_crops, C, H, W] にスタック
+        # [6, C, H, W] にスタック
         images = torch.stack(crops, dim=0)
 
-        result = {
+        return {
             "images": images,
-            "angle": row["angle"],
+            "label": torch.tensor(entry["label_id"], dtype=torch.long),
+            "ious": ious,
         }
 
-        result["label"] = torch.tensor(row["label_id"], dtype=torch.long)
 
-        return result
-
-
-def validation_collate_fn(batch: list) -> dict:
-    """ValidationPlayerDataset用のカスタムcollate関数
+def iou_stratified_collate_fn(batch: list) -> dict:
+    """IoUStratifiedValidationDataset用のカスタムcollate関数
 
     Args:
-        batch: DataLoaderからのバッチ（各要素は{"images": [num_crops, C, H, W], ...}）
+        batch: DataLoaderからのバッチ（各要素は{"images": [6, C, H, W], ...}）
 
     Returns:
-        {"images": [B, num_crops, C, H, W], "labels": [B], "angles": [B]}
+        {"images": [B, 6, C, H, W], "labels": [B], "ious": [B, 6]}
     """
     images = torch.stack([item["images"] for item in batch], dim=0)
     labels = torch.stack([item["label"] for item in batch], dim=0)
-    angles = [item["angle"] for item in batch]
+    ious = [item["ious"] for item in batch]
 
     return {
         "images": images,
         "labels": labels,
-        "angles": angles,
+        "ious": ious,
     }
 
 
-def create_val_dataloader(
-    df: pd.DataFrame,
-    image_dir: Path,
+def create_iou_stratified_val_dataloader(
+    metadata_dict: dict,
+    crop_dir: Path,
     img_size: int,
     batch_size: int,
     num_workers: int,
-    num_crops: int = 5,
-    min_iou: float = 0.5,
-    area_scale_range: tuple = (0.75, 1.25),
 ) -> torch.utils.data.DataLoader:
-    """マルチクロップ検証用データローダーを作成
+    """IoU層別検証用データローダーを作成
 
     Args:
-        df: データフレーム
-        image_dir: 画像ディレクトリ
+        metadata_dict: {frame_key: metadata} の辞書
+        crop_dir: クロップ画像ディレクトリ
         img_size: 画像サイズ
         batch_size: バッチサイズ
         num_workers: ワーカー数
-        num_crops: 1人あたりのクロップ数
-        min_iou: クロップの最小IoU
-        area_scale_range: 面積スケール範囲
 
     Returns:
         DataLoader
     """
     transform = get_val_transform(img_size)
 
-    dataset = ValidationPlayerDataset(
-        df=df,
-        image_dir=image_dir,
+    dataset = IoUStratifiedValidationDataset(
+        metadata_dict=metadata_dict,
+        crop_dir=crop_dir,
         transform=transform,
-        num_crops=num_crops,
-        min_iou=min_iou,
-        area_scale_range=area_scale_range,
     )
 
     generator = torch.Generator()
@@ -475,7 +526,7 @@ def create_val_dataloader(
         prefetch_factor=2 if num_workers > 0 else None,
         worker_init_fn=worker_init_fn if num_workers > 0 else None,
         generator=generator,
-        collate_fn=validation_collate_fn,
+        collate_fn=iou_stratified_collate_fn,
     )
 
 
