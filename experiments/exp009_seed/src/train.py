@@ -20,43 +20,10 @@ from src.datasets_player import (
     create_preprocessed_iou_val_dataloader,
 )
 from src.mixup_arcface import LossMixup, train_one_epoch_arcface_mixup
-from src.mixup_soft import SoftLabelMixup
 from src.models import create_model
 from src.nms import apply_nms_per_frame
 from timm.utils import ModelEmaV3
 from transformers import get_cosine_schedule_with_warmup
-
-
-def train_one_epoch_soft(
-    model: nn.Module,
-    loader: torch.utils.data.DataLoader,
-    criterion: nn.Module,
-    optimizer: torch.optim.Optimizer,
-    mixup_fn: SoftLabelMixup,
-    device: str,
-) -> float:
-    """1エポック分の学習（ソフトラベル対応）"""
-    model.train()
-    total_loss = 0.0
-    num_samples = 0
-
-    for batch in loader:
-        images = batch["image"].to(device, non_blocking=True)
-        labels = batch["label"].to(device, non_blocking=True)
-
-        if mixup_fn is not None:
-            images, labels = mixup_fn(images, labels)
-
-        optimizer.zero_grad(set_to_none=True)
-        outputs = model(images)
-        loss = criterion(outputs, labels)
-        loss.backward()
-        optimizer.step()
-
-        total_loss += loss.item() * images.size(0)
-        num_samples += images.size(0)
-
-    return total_loss / num_samples
 
 
 def train_one_epoch_arcface(
@@ -498,74 +465,45 @@ def train_main(cfg, LOGGER):
         LOGGER.info(f"Validation quarters: {val_data['quarter'].unique()}")
 
         # データローダー作成
-        if cfg.exp.use_frame_dataset:
-            # 訓練: フレームベースのソフトラベルデータセット
-            train_frame_keys = set(train_data["frame_key"].unique())
-            train_metadata = {
-                k: v for k, v in frame_metadata.items() if k in train_frame_keys
-            }
-            LOGGER.info(f"Train frames: {len(train_metadata)}")
+        # 訓練: フレームベースのソフトラベルデータセット
+        train_frame_keys = set(train_data["frame_key"].unique())
+        train_metadata = {
+            k: v for k, v in frame_metadata.items() if k in train_frame_keys
+        }
+        LOGGER.info(f"Train frames: {len(train_metadata)}")
 
-            train_loader = create_frame_dataloader(
-                metadata_dict=train_metadata,
-                crop_dir=cfg.exp.frame_crop_dir,
-                img_size=cfg.exp.img_size,
-                num_classes=cfg.exp.num_classes,
-                batch_size=cfg.exp.batch_size,
-                num_workers=cfg.exp.num_workers,
-                is_train=True,
-                min_visibility=cfg.exp.min_visibility,
-                min_main_visibility=cfg.exp.min_main_visibility,
-                max_retry=cfg.exp.max_retry,
-                use_hard_label=cfg.exp.use_arcface,  # ArcFace使用時はハードラベル
-                seed=cfg.exp.seed,
-            )
-        else:
-            # 従来のPlayerDataset
-            crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None
-            train_loader = create_dataloader(
-                train_data,
-                cfg.exp.image_dir,
-                cfg.exp.img_size,
-                cfg.exp.batch_size,
-                cfg.exp.num_workers,
-                is_train=True,
-                crop_dir=crop_dir,
-                seed=cfg.exp.seed,
-            )
+        train_loader = create_frame_dataloader(
+            metadata_dict=train_metadata,
+            crop_dir=cfg.exp.frame_crop_dir,
+            img_size=cfg.exp.img_size,
+            num_classes=cfg.exp.num_classes,
+            batch_size=cfg.exp.batch_size,
+            num_workers=cfg.exp.num_workers,
+            is_train=True,
+            min_visibility=cfg.exp.min_visibility,
+            min_main_visibility=cfg.exp.min_main_visibility,
+            max_retry=cfg.exp.max_retry,
+            use_hard_label=cfg.exp.use_arcface,  # ArcFace使用時はハードラベル
+            seed=cfg.exp.seed,
+        )
 
-        # 検証データローダー作成
-        if cfg.exp.use_multi_crop_val:
-            # 事前生成IoUクロップを使用
-            if cfg.exp.preprocessed_iou_dir is None:
-                raise ValueError(
-                    "use_multi_crop_val=True requires preprocessed_iou_dir. "
-                    "Run with skip_preprocess=false first."
-                )
-            val_loader = create_preprocessed_iou_val_dataloader(
-                df=val_data,
-                preprocessed_dir=cfg.exp.preprocessed_iou_dir,
-                img_size=cfg.exp.img_size,
-                batch_size=cfg.exp.batch_size,
-                num_workers=cfg.exp.num_workers,
-                seed=cfg.exp.seed,
+        # 事前生成IoUクロップを使用
+        if cfg.exp.preprocessed_iou_dir is None:
+            raise ValueError(
+                "use_multi_crop_val=True requires preprocessed_iou_dir. "
+                "Run with skip_preprocess=false first."
             )
-            LOGGER.info(
-                f"Using preprocessed IoU crops from: {cfg.exp.preprocessed_iou_dir}"
-            )
-        else:
-            # 従来のPlayerDataset
-            crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None
-            val_loader = create_dataloader(
-                val_data,
-                cfg.exp.image_dir,
-                cfg.exp.img_size,
-                cfg.exp.batch_size,
-                cfg.exp.num_workers,
-                is_train=False,
-                crop_dir=crop_dir,
-                seed=cfg.exp.seed,
-            )
+        val_loader = create_preprocessed_iou_val_dataloader(
+            df=val_data,
+            preprocessed_dir=cfg.exp.preprocessed_iou_dir,
+            img_size=cfg.exp.img_size,
+            batch_size=cfg.exp.batch_size,
+            num_workers=cfg.exp.num_workers,
+            seed=cfg.exp.seed,
+        )
+        LOGGER.info(
+            f"Using preprocessed IoU crops from: {cfg.exp.preprocessed_iou_dir}"
+        )
 
         # モデル作成
         model = create_model(
@@ -595,52 +533,27 @@ def train_main(cfg, LOGGER):
             LOGGER.info(f"EMA enabled with decay: {cfg.exp.ema_decay}")
 
         # 損失関数とオプティマイザ
-        if cfg.exp.use_arcface:
-            # ArcFace用: CrossEntropyLoss
-            criterion = nn.CrossEntropyLoss()
-            # Loss Mixup/CutMix（ArcFace対応）
-            if cfg.exp.mix_prob > 0 and (
-                cfg.exp.mixup_alpha > 0 or cfg.exp.cutmix_alpha > 0
-            ):
-                mixup_fn = LossMixup(
-                    mixup_alpha=cfg.exp.mixup_alpha,
-                    cutmix_alpha=cfg.exp.cutmix_alpha,
-                    prob=cfg.exp.mix_prob,
-                    switch_prob=cfg.exp.switch_prob,
-                )
-                LOGGER.info(
-                    "Loss Mixup/CutMix enabled: mixup_alpha=%s, cutmix_alpha=%s, prob=%s, switch_prob=%s",
-                    cfg.exp.mixup_alpha,
-                    cfg.exp.cutmix_alpha,
-                    cfg.exp.mix_prob,
-                    cfg.exp.switch_prob,
-                )
-            else:
-                mixup_fn = None
-        elif cfg.exp.use_frame_dataset:
-            # ソフトラベル用: BCEWithLogitsLoss
-            criterion = nn.BCEWithLogitsLoss()
-            mixup_fn = SoftLabelMixup(
+        # ArcFace用: CrossEntropyLoss
+        criterion = nn.CrossEntropyLoss()
+        # Loss Mixup/CutMix（ArcFace対応）
+        if cfg.exp.mix_prob > 0 and (
+            cfg.exp.mixup_alpha > 0 or cfg.exp.cutmix_alpha > 0
+        ):
+            mixup_fn = LossMixup(
                 mixup_alpha=cfg.exp.mixup_alpha,
                 cutmix_alpha=cfg.exp.cutmix_alpha,
                 prob=cfg.exp.mix_prob,
-                switch_prob=0.5,
+                switch_prob=cfg.exp.switch_prob,
+            )
+            LOGGER.info(
+                "Loss Mixup/CutMix enabled: mixup_alpha=%s, cutmix_alpha=%s, prob=%s, switch_prob=%s",
+                cfg.exp.mixup_alpha,
+                cfg.exp.cutmix_alpha,
+                cfg.exp.mix_prob,
+                cfg.exp.switch_prob,
             )
         else:
-            # 従来のハードラベル用
-            from timm.data.mixup import Mixup
-            from timm.loss import SoftTargetCrossEntropy
-
-            criterion = SoftTargetCrossEntropy()
-            mixup_fn = Mixup(
-                mixup_alpha=cfg.exp.mixup_alpha,
-                cutmix_alpha=cfg.exp.cutmix_alpha,
-                label_smoothing=0.1,
-                prob=cfg.exp.mix_prob,
-                num_classes=cfg.exp.num_classes,
-            )
-
-        val_criterion = nn.CrossEntropyLoss()
+            mixup_fn = None
 
         optimizer, scheduler = get_optimizer(
             model,
@@ -664,39 +577,25 @@ def train_main(cfg, LOGGER):
 
         for epoch in range(cfg.exp.epochs):
             f1_str = None
-            if cfg.exp.use_arcface:
-                # ArcFace訓練（Loss Mixup対応 + AMP）
-                train_loss = train_one_epoch_arcface_mixup(
-                    model,
-                    train_loader,
-                    criterion,
-                    optimizer,
-                    mixup_fn,
-                    cfg.exp.device,
-                    model_ema,
-                    scaler,
-                )
-                if cfg.exp.use_multi_crop_val:
-                    val_loss, val_acc, val_f1, f1_str = validate_arcface_iou_stratified(
-                        model,
-                        val_loader,
-                        val_criterion,
-                        cfg.exp.device,
-                        model_ema,
-                        epoch,
-                    )
-                else:
-                    val_loss, val_acc, val_f1 = validate_arcface(
-                        model, val_loader, val_criterion, cfg.exp.device, model_ema
-                    )
-            else:
-                # ソフトラベル/従来の訓練
-                train_loss = train_one_epoch_soft(
-                    model, train_loader, criterion, optimizer, mixup_fn, cfg.exp.device
-                )
-                val_loss, val_acc, val_f1 = validate(
-                    model, val_loader, val_criterion, cfg.exp.device
-                )
+            # ArcFace訓練（Loss Mixup対応 + AMP）
+            train_loss = train_one_epoch_arcface_mixup(
+                model,
+                train_loader,
+                criterion,
+                optimizer,
+                mixup_fn,
+                cfg.exp.device,
+                model_ema,
+                scaler,
+            )
+            val_loss, val_acc, val_f1, f1_str = validate_arcface_iou_stratified(
+                model,
+                val_loader,
+                criterion,
+                cfg.exp.device,
+                model_ema,
+                epoch,
+            )
             scheduler.step()
 
             wandb_log = {
@@ -719,11 +618,6 @@ def train_main(cfg, LOGGER):
                 best_model_state = {
                     k: v.cpu().clone() for k, v in model.state_dict().items()
                 }
-                if model_ema is not None:
-                    best_model_ema_state = {
-                        k: v.cpu().clone()
-                        for k, v in model_ema.module.state_dict().items()
-                    }
                 best_epoch = epoch
 
         # ベストモデルの保存
@@ -733,61 +627,59 @@ def train_main(cfg, LOGGER):
             f"[Fold {fold + 1} Epoch {best_epoch}] Best model saved! Acc: {best_acc:.4f}, F1: {best_f1:.4f}"
         )
 
-        # ArcFaceモードの場合、プロトタイプを計算して保存
-        if cfg.exp.use_arcface:
-            LOGGER.info("Computing prototypes from training data...")
+        LOGGER.info("Computing prototypes from training data...")
 
-            # ベストモデルを読み込み
-            model.load_state_dict(best_model_state)
+        # ベストモデルを読み込み
+        model.load_state_dict(best_model_state)
 
-            # 全訓練データ用のデータローダーを作成（拡張なし）
-            crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None
-            full_train_loader = create_dataloader(
-                train_df,  # 全訓練データ
-                cfg.exp.image_dir,
-                cfg.exp.img_size,
-                cfg.exp.batch_size,
-                cfg.exp.num_workers,
-                is_train=False,  # 拡張なし
-                crop_dir=crop_dir,
-                seed=cfg.exp.seed,
-            )
-
-            # プロトタイプを計算
-            prototype_data = compute_prototypes(
-                model,
-                full_train_loader,
-                cfg.exp.num_classes,
-                cfg.exp.device,
-                model_ema=None,  # ベストモデルに既に読み込み済み
-            )
-
-            # プロトタイプを保存
-            prototype_path = cfg.env.exp_output_dir / f"prototypes_{fold}.pt"
-            torch.save(prototype_data, prototype_path)
-            LOGGER.info(f"Prototypes saved: {prototype_path}")
-            LOGGER.info(f"Prototype shape: {prototype_data['prototypes'].shape}")
-
-            # OOF予測を計算（クラス別閾値最適化用）
-            LOGGER.info("Computing OOF predictions for threshold optimization...")
-            oof_data = compute_oof_predictions(
-                model,
-                val_loader,
-                prototype_data["prototypes"],
-                cfg.exp.device,
-                model_ema=None,  # ベストモデルに既に読み込み済み
-                use_multi_crop=cfg.exp.use_multi_crop_val,
-            )
-
-            # OOF予測を保存
-            oof_path = cfg.env.exp_output_dir / f"oof_fold_{fold}.pt"
-            torch.save(oof_data, oof_path)
-            LOGGER.info(f"OOF predictions saved: {oof_path}")
-            LOGGER.info(f"OOF similarities shape: {oof_data['similarities'].shape}")
-
-        LOGGER.info(
-            f"[Fold {fold + 1}] Training completed. Best accuracy: {best_acc:.4f}, Best F1: {best_f1:.4f}"
+        # 全訓練データ用のデータローダーを作成（拡張なし）
+        crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None
+        full_train_loader = create_dataloader(
+            train_df,  # 全訓練データ
+            cfg.exp.image_dir,
+            cfg.exp.img_size,
+            cfg.exp.batch_size,
+            cfg.exp.num_workers,
+            is_train=False,  # 拡張なし
+            crop_dir=crop_dir,
+            seed=cfg.exp.seed,
         )
+
+        # プロトタイプを計算
+        prototype_data = compute_prototypes(
+            model,
+            full_train_loader,
+            cfg.exp.num_classes,
+            cfg.exp.device,
+            model_ema=None,  # ベストモデルに既に読み込み済み
+        )
+
+        # プロトタイプを保存
+        prototype_path = cfg.env.exp_output_dir / f"prototypes_{fold}.pt"
+        torch.save(prototype_data, prototype_path)
+        LOGGER.info(f"Prototypes saved: {prototype_path}")
+        LOGGER.info(f"Prototype shape: {prototype_data['prototypes'].shape}")
+
+        # OOF予測を計算（クラス別閾値最適化用）
+        LOGGER.info("Computing OOF predictions for threshold optimization...")
+        oof_data = compute_oof_predictions(
+            model,
+            val_loader,
+            prototype_data["prototypes"],
+            cfg.exp.device,
+            model_ema=None,  # ベストモデルに既に読み込み済み
+            use_multi_crop=cfg.exp.use_multi_crop_val,
+        )
+
+        # OOF予測を保存
+        oof_path = cfg.env.exp_output_dir / f"oof_fold_{fold}.pt"
+        torch.save(oof_data, oof_path)
+        LOGGER.info(f"OOF predictions saved: {oof_path}")
+        LOGGER.info(f"OOF similarities shape: {oof_data['similarities'].shape}")
+
+    LOGGER.info(
+        f"[Fold {fold + 1}] Training completed. Best accuracy: {best_acc:.4f}, Best F1: {best_f1:.4f}"
+    )
 
 
 def get_optimizer(
