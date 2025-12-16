@@ -1,0 +1,8 @@
+defaults:  
+  - default@_here_ # defaultの値を設定してから上書きする
+
+model_name: tf_efficientnetv2_b3.in21k_ft_in1k
+
+mixup_alpha: 0.4
+mix_prob: 0.3
+switch_prob: 0.0
