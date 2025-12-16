@@ -1,4 +1,7 @@
 defaults:  
   - default@_here_ # defaultの値を設定してから上書きする
 
-min_main_visibility: 0.5
+model_name: tf_efficientnetv2_b3.in21k_ft_in1k
+
+
+mix_prob: 0

@@ -9,6 +9,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.data
+import wandb
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets import create_dataloader
@@ -18,8 +19,6 @@ from src.models import create_model
 from src.nms import apply_nms_per_frame
 from timm.utils import ModelEmaV3
 from transformers import get_cosine_schedule_with_warmup
-
-import wandb
 
 
 def train_one_epoch_soft(
@@ -319,7 +318,7 @@ def set_seed(seed: int = 42, deterministic: bool = True) -> None:
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)
     os.environ["PYTHONHASHSEED"] = str(seed)
-    
+
     if deterministic:
         # cuDNNの決定的モードを有効化
         torch.backends.cudnn.deterministic = True
@@ -378,7 +377,7 @@ def train_main(cfg, LOGGER):
         LOGGER.info(
             f"[Fold {fold + 1}] Train: {len(train_data)}, Validation: {len(val_data)}"
         )
-        LOGGER.debug(f"Validation quarters: {val_data['quarter'].unique()}")
+        LOGGER.info(f"Validation quarters: {val_data['quarter'].unique()}")
 
         # データローダー作成
         if cfg.exp.use_frame_dataset:

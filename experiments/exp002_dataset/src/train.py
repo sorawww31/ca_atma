@@ -8,14 +8,13 @@ import pandas as pd
 import torch
 import torch.nn as nn
 import torch.utils.data
+import wandb
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets import create_dataloader
 from src.models import create_model
 from timm.data.mixup import Mixup
 from timm.loss import SoftTargetCrossEntropy
-
-import wandb
 
 
 def train_one_epoch(
@@ -103,7 +102,7 @@ def train_main(cfg, LOGGER):
 
     # データ読み込み
     train_df = pd.read_csv(cfg.env.input_dir / "train_meta.csv")
-    LOGGER.debug(f"Train samples: {len(train_df)}")
+    LOGGER.info(f"Train samples: {len(train_df)}")
 
     # quarterでグループ分割（データリーケージ防止のためゲーム単位で分割）
     train_df["group"] = train_df["quarter"]
@@ -130,7 +129,7 @@ def train_main(cfg, LOGGER):
         LOGGER.info(
             f"[Fold {fold + 1}] Train: {len(train_data)}, Validation: {len(val_data)}"
         )
-        LOGGER.debug(f"Validation quarters: {val_data['quarter'].unique()}")
+        LOGGER.info(f"Validation quarters: {val_data['quarter'].unique()}")
 
         # データローダー作成
         crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None

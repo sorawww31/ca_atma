@@ -9,6 +9,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.data
+import wandb
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets import create_dataloader
@@ -17,8 +18,6 @@ from src.mixup_soft import SoftLabelMixup
 from src.models import create_model
 from src.nms import apply_nms_per_frame
 from timm.utils import ModelEmaV3
-
-import wandb
 
 
 def train_one_epoch_soft(
@@ -37,10 +36,10 @@ def train_one_epoch_soft(
     for batch in loader:
         images = batch["image"].to(device)
         labels = batch["label"].to(device)
-        
+
         if mixup_fn is not None:
             images, labels = mixup_fn(images, labels)
-        
+
         optimizer.zero_grad()
         outputs = model(images)
         loss = criterion(outputs, labels)
@@ -81,7 +80,7 @@ def train_one_epoch_arcface(
     for batch in loader:
         images = batch["image"].to(device)
         labels = batch["label"].to(device)
-        
+
         optimizer.zero_grad()
         # ArcFaceモデルはラベルを受け取ってマージン付きロジットを返す
         outputs = model(images, labels)
@@ -121,7 +120,7 @@ def validate_arcface(
     """
     eval_model = model_ema.module if model_ema is not None else model
     eval_model.eval()
-    
+
     total_loss = 0.0
     correct = 0
     num_samples = 0
@@ -131,7 +130,7 @@ def validate_arcface(
     for batch in loader:
         images = batch["image"].to(device)
         labels = batch["label"].to(device)
-        
+
         # ArcFaceモデルはラベルを渡してマージン付きロジットを取得
         outputs = eval_model(images, labels)
         loss = criterion(outputs, labels)
@@ -287,7 +286,9 @@ def train_main(cfg, LOGGER):
 
     # quarterでグループ分割（データリーケージ防止のためゲーム単位で分割）
     train_df["group"] = train_df["quarter"]
-    sgkf = StratifiedGroupKFold(n_splits=cfg.exp.n_splits, shuffle=True, random_state=cfg.exp.seed)
+    sgkf = StratifiedGroupKFold(
+        n_splits=cfg.exp.n_splits, shuffle=True, random_state=cfg.exp.seed
+    )
 
     for fold, (train_idx, val_idx) in enumerate(
         sgkf.split(train_df, train_df["label_id"], train_df["group"])
@@ -311,13 +312,15 @@ def train_main(cfg, LOGGER):
         LOGGER.info(
             f"[Fold {fold + 1}] Train: {len(train_data)}, Validation: {len(val_data)}"
         )
-        LOGGER.debug(f"Validation quarters: {val_data['quarter'].unique()}")
+        LOGGER.info(f"Validation quarters: {val_data['quarter'].unique()}")
 
         # データローダー作成
         if cfg.exp.use_frame_dataset:
             # 訓練: フレームベースのソフトラベルデータセット
             train_frame_keys = set(train_data["frame_key"].unique())
-            train_metadata = {k: v for k, v in frame_metadata.items() if k in train_frame_keys}
+            train_metadata = {
+                k: v for k, v in frame_metadata.items() if k in train_frame_keys
+            }
             LOGGER.info(f"Train frames: {len(train_metadata)}")
 
             train_loader = create_frame_dataloader(
@@ -370,7 +373,9 @@ def train_main(cfg, LOGGER):
             arcface_m=cfg.exp.arcface_m,
         )
         model = model.to(cfg.exp.device)
-        LOGGER.info(f"Using model: {cfg.exp.model_name}, ArcFace: {cfg.exp.use_arcface}")
+        LOGGER.info(
+            f"Using model: {cfg.exp.model_name}, ArcFace: {cfg.exp.use_arcface}"
+        )
 
         # EMAモデル作成（ArcFace使用時のみ）
         model_ema = None
@@ -400,6 +405,7 @@ def train_main(cfg, LOGGER):
             # 従来のハードラベル用
             from timm.data.mixup import Mixup
             from timm.loss import SoftTargetCrossEntropy
+
             criterion = SoftTargetCrossEntropy()
             mixup_fn = Mixup(
                 mixup_alpha=0.8,
@@ -409,7 +415,7 @@ def train_main(cfg, LOGGER):
             )
 
         val_criterion = nn.CrossEntropyLoss()
-        
+
         optimizer = torch.optim.AdamW(
             model.parameters(), lr=cfg.exp.lr, weight_decay=cfg.exp.weight_decay
         )
@@ -423,7 +429,7 @@ def train_main(cfg, LOGGER):
         best_model_state = None
         best_model_ema_state = None
         best_epoch = 0
-        
+
         for epoch in range(cfg.exp.epochs):
             if cfg.exp.use_arcface:
                 # ArcFace訓練
@@ -442,7 +448,7 @@ def train_main(cfg, LOGGER):
                     model, val_loader, val_criterion, cfg.exp.device
                 )
             scheduler.step()
-            
+
             wandb_log = {
                 "val_acc": val_acc,
                 "val_f1": val_f1,
@@ -458,11 +464,16 @@ def train_main(cfg, LOGGER):
             if val_f1 > best_f1:
                 best_acc = val_acc
                 best_f1 = val_f1
-                best_model_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+                best_model_state = {
+                    k: v.cpu().clone() for k, v in model.state_dict().items()
+                }
                 if model_ema is not None:
-                    best_model_ema_state = {k: v.cpu().clone() for k, v in model_ema.module.state_dict().items()}
+                    best_model_ema_state = {
+                        k: v.cpu().clone()
+                        for k, v in model_ema.module.state_dict().items()
+                    }
                 best_epoch = epoch
-        
+
         # ベストモデルの保存
         model_save_path = cfg.env.exp_output_dir / f"{cfg.exp.model_name}_{fold}.pth"
         torch.save(best_model_state, model_save_path)
@@ -473,10 +484,10 @@ def train_main(cfg, LOGGER):
         # ArcFaceモードの場合、プロトタイプを計算して保存
         if cfg.exp.use_arcface:
             LOGGER.info("Computing prototypes from training data...")
-            
+
             # ベストモデルを読み込み
             model.load_state_dict(best_model_state)
-            
+
             # 全訓練データ用のデータローダーを作成（拡張なし）
             crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None
             full_train_loader = create_dataloader(
@@ -488,7 +499,7 @@ def train_main(cfg, LOGGER):
                 is_train=False,  # 拡張なし
                 crop_dir=crop_dir,
             )
-            
+
             # プロトタイプを計算
             prototype_data = compute_prototypes(
                 model,
@@ -497,7 +508,7 @@ def train_main(cfg, LOGGER):
                 cfg.exp.device,
                 model_ema=None,  # ベストモデルに既に読み込み済み
             )
-            
+
             # プロトタイプを保存
             prototype_path = cfg.env.exp_output_dir / f"prototypes_{fold}.pt"
             torch.save(prototype_data, prototype_path)
@@ -507,4 +518,3 @@ def train_main(cfg, LOGGER):
         LOGGER.info(
             f"[Fold {fold + 1}] Training completed. Best accuracy: {best_acc:.4f}, Best F1: {best_f1:.4f}"
         )
-

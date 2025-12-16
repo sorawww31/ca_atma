@@ -1,7 +1,5 @@
 """submission用推論スクリプト（ArcFace対応版）"""
 
-import pathlib
-
 import numpy as np
 import pandas as pd
 import torch
@@ -9,7 +7,6 @@ import torch.nn.functional as F
 import torch.utils.data
 from src.datasets import create_dataloader
 from src.models import create_model
-
 
 
 @torch.no_grad()
@@ -152,19 +149,21 @@ def inference_main(cfg, LOGGER):
     if cfg.exp.use_arcface:
         # ArcFaceモード: プロトタイプベースの推論
         LOGGER.info("Using ArcFace prototype-based inference")
-        
+
         # プロトタイプを読み込み（全foldの平均を使用）
         prototype_paths = list(cfg.env.exp_output_dir.glob("prototypes_*.pt"))
         if not prototype_paths:
             LOGGER.error("Prototypes not found")
-            raise ValueError("Prototypes not found. Please ensure training was completed with ArcFace enabled.")
-        
+            raise ValueError(
+                "Prototypes not found. Please ensure training was completed with ArcFace enabled."
+            )
+
         all_prototypes = []
         for proto_path in prototype_paths:
             proto_data = torch.load(proto_path, map_location="cpu", weights_only=False)
             all_prototypes.append(proto_data["prototypes"])
             LOGGER.info(f"Loaded prototypes: {proto_path.name}")
-        
+
         # 全foldのプロトタイプを平均
         avg_prototypes = torch.stack(all_prototypes).mean(dim=0)
         avg_prototypes = F.normalize(avg_prototypes, p=2, dim=1)
@@ -189,7 +188,7 @@ def inference_main(cfg, LOGGER):
             avg_prototypes,
             threshold=cfg.exp.similarity_threshold,
         )
-        
+
         # 未知選手（-1）の数をログ
         unknown_count = sum(1 for p in preds if p == -1)
         LOGGER.info(f"Unknown players detected: {unknown_count}/{len(preds)}")
@@ -207,7 +206,7 @@ def inference_main(cfg, LOGGER):
         # 最も確率の高いクラスを予測として選ぶ
         preds = np.argmax(avg_probas, axis=1).tolist()
 
-    LOGGER.debug(f"predictions: {len(preds)}")
+    LOGGER.info(f"predictions: {len(preds)}")
 
     # submission作成（sample_submissionに従いsideのみ）
     submission = pd.DataFrame({"label_id": preds})
@@ -220,4 +219,3 @@ def inference_main(cfg, LOGGER):
 
     if len(submission) != len(test_df):
         raise ValueError("Submission length does not match test data length")
-

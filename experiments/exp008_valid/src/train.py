@@ -9,6 +9,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.data
+import wandb
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets import create_dataloader, create_val_dataloader
@@ -19,8 +20,6 @@ from src.models import create_model
 from src.nms import apply_nms_per_frame
 from timm.utils import ModelEmaV3
 from transformers import get_cosine_schedule_with_warmup
-
-import wandb
 
 
 def train_one_epoch_soft(
@@ -189,13 +188,13 @@ def validate_arcface_multicrop(
 
         # 全クロップをフラットにして推論
         images_flat = images.view(B * num_crops, C, H, W)
-        
+
         # embeddingを取得
         embeddings = eval_model.get_embedding(images_flat)
-        
+
         # 人物ごとに平均 [B * num_crops, dim] -> [B, num_crops, dim] -> [B, dim]
         embeddings = embeddings.view(B, num_crops, -1).mean(dim=1)
-        
+
         # 平均embeddingで分類（ArcFaceヘッドを使用）
         outputs = eval_model.arc_margin(embeddings, labels)
         loss = criterion(outputs, labels)
@@ -441,7 +440,7 @@ def train_main(cfg, LOGGER):
         LOGGER.info(
             f"[Fold {fold + 1}] Train: {len(train_data)}, Validation: {len(val_data)}"
         )
-        LOGGER.debug(f"Validation quarters: {val_data['quarter'].unique()}")
+        LOGGER.info(f"Validation quarters: {val_data['quarter'].unique()}")
 
         # データローダー作成
         if cfg.exp.use_frame_dataset:
@@ -491,7 +490,9 @@ def train_main(cfg, LOGGER):
                 min_iou=cfg.exp.val_min_iou,
                 area_scale_range=cfg.exp.val_area_scale_range,
             )
-            LOGGER.info(f"Using multi-crop validation: {cfg.exp.val_num_crops} crops per person")
+            LOGGER.info(
+                f"Using multi-crop validation: {cfg.exp.val_num_crops} crops per person"
+            )
         else:
             # 従来のPlayerDataset
             crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None

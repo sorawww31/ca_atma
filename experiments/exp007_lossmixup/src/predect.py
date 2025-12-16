@@ -1,7 +1,5 @@
 """submission用推論スクリプト（ArcFace対応版）"""
 
-import pathlib
-
 import numpy as np
 import pandas as pd
 import torch
@@ -13,7 +11,6 @@ from src.postprocess import (
     compute_similarities_from_embeddings,
     run_postprocess_pipeline,
 )
-
 
 
 @torch.no_grad()
@@ -98,44 +95,48 @@ def extract_embeddings_tta(
         平均化された埋め込みベクトル [N, embedding_dim]
     """
     model.eval()
-    
+
     if scales is None:
         scales = [1.0]  # デフォルトはスケーリングなし
-    
+
     all_embeddings = []
-    
+
     for batch in loader:
         images = batch["image"].to(device, non_blocking=True)
         batch_size = images.size(0)
-        
+
         # 各TTAから埋め込みを収集
         tta_embeddings = []
-        
+
         for scale in scales:
             # スケーリング
             if scale != 1.0:
                 orig_size = images.shape[-2:]
                 new_size = (int(orig_size[0] * scale), int(orig_size[1] * scale))
-                scaled_images = F.interpolate(images, size=new_size, mode='bilinear', align_corners=False)
+                scaled_images = F.interpolate(
+                    images, size=new_size, mode="bilinear", align_corners=False
+                )
                 # 元のサイズに戻す（中央クロップ的な効果）
-                scaled_images = F.interpolate(scaled_images, size=orig_size, mode='bilinear', align_corners=False)
+                scaled_images = F.interpolate(
+                    scaled_images, size=orig_size, mode="bilinear", align_corners=False
+                )
             else:
                 scaled_images = images
-            
+
             # Original
             emb = model.get_embedding(scaled_images)
             tta_embeddings.append(emb)
-            
+
             # Horizontal Flip
             if use_hflip:
                 flipped_images = torch.flip(scaled_images, dims=[-1])  # 水平フリップ
                 emb_flip = model.get_embedding(flipped_images)
                 tta_embeddings.append(emb_flip)
-        
+
         # TTAの平均を取る
         avg_emb = torch.stack(tta_embeddings, dim=0).mean(dim=0)
         all_embeddings.append(avg_emb.cpu())
-    
+
     return torch.cat(all_embeddings, dim=0)
 
 
@@ -219,19 +220,21 @@ def inference_main(cfg, LOGGER):
     if cfg.exp.use_arcface:
         # ArcFaceモード: プロトタイプベースの推論
         LOGGER.info("Using ArcFace prototype-based inference")
-        
+
         # プロトタイプを読み込み（全foldの平均を使用）
         prototype_paths = list(cfg.env.exp_output_dir.glob("prototypes_*.pt"))
         if not prototype_paths:
             LOGGER.error("Prototypes not found")
-            raise ValueError("Prototypes not found. Please ensure training was completed with ArcFace enabled.")
-        
+            raise ValueError(
+                "Prototypes not found. Please ensure training was completed with ArcFace enabled."
+            )
+
         all_prototypes = []
         for proto_path in prototype_paths:
             proto_data = torch.load(proto_path, map_location="cpu", weights_only=False)
             all_prototypes.append(proto_data["prototypes"])
             LOGGER.info(f"Loaded prototypes: {proto_path.name}")
-        
+
         # 全foldのプロトタイプを平均
         avg_prototypes = torch.stack(all_prototypes).mean(dim=0)
         avg_prototypes = F.normalize(avg_prototypes, p=2, dim=1)
@@ -241,7 +244,9 @@ def inference_main(cfg, LOGGER):
         all_embeddings = []
         for i, model in enumerate(models):
             if cfg.exp.use_tta:
-                LOGGER.info(f"Extracting embeddings with TTA (model {i + 1}/{len(models)})")
+                LOGGER.info(
+                    f"Extracting embeddings with TTA (model {i + 1}/{len(models)})"
+                )
                 embeddings = extract_embeddings_tta(
                     model,
                     test_side_loader,
@@ -261,7 +266,9 @@ def inference_main(cfg, LOGGER):
         LOGGER.info(f"Average embeddings shape: {avg_embeddings.shape}")
 
         # 類似度行列を計算
-        similarities = compute_similarities_from_embeddings(avg_embeddings, avg_prototypes)
+        similarities = compute_similarities_from_embeddings(
+            avg_embeddings, avg_prototypes
+        )
         LOGGER.info(f"Similarities shape: {similarities.shape}")
 
         if cfg.exp.use_postprocess:
@@ -277,7 +284,9 @@ def inference_main(cfg, LOGGER):
                 all_oof_sims = []
                 all_oof_labels = []
                 for oof_path in oof_paths:
-                    oof_data = torch.load(oof_path, map_location="cpu", weights_only=False)
+                    oof_data = torch.load(
+                        oof_path, map_location="cpu", weights_only=False
+                    )
                     all_oof_sims.append(oof_data["similarities"])
                     all_oof_labels.append(oof_data["labels"])
                     LOGGER.info(f"Loaded OOF: {oof_path.name}")
@@ -328,7 +337,7 @@ def inference_main(cfg, LOGGER):
         # 最も確率の高いクラスを予測として選ぶ
         preds = np.argmax(avg_probas, axis=1).tolist()
 
-    LOGGER.debug(f"predictions: {len(preds)}")
+    LOGGER.info(f"predictions: {len(preds)}")
 
     # submission作成（sample_submissionに従いsideのみ）
     submission = pd.DataFrame({"label_id": preds})
@@ -341,4 +350,3 @@ def inference_main(cfg, LOGGER):
 
     if len(submission) != len(test_df):
         raise ValueError("Submission length does not match test data length")
-
