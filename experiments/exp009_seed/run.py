@@ -19,7 +19,7 @@ from utils.env import EnvConfig
 from utils.logger import get_logger
 
 load_dotenv()
-
+import json
 
 LOGGER = None
 
@@ -45,7 +45,12 @@ cs.store(name="default", group="exp", node=ExpConfig)
 # 実験用コード
 ####################
 def log_config(cfg: Config) -> None:
-    LOGGER.info("Config: %s", cfg)
+    LOGGER.info(
+        "Config: %s",
+        json.dumps(
+            OmegaConf.to_container(cfg.exp, resolve=True), indent=4, default=str
+        ),
+    )
 
 
 def init_directories(cfg: Config):

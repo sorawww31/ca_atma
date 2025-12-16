@@ -34,7 +34,7 @@ def get_image_path_predict(row: pd.Series, image_dir: Path) -> Path:
     return image_dir / fname
 
 
-def get_train_transform(img_size: int) -> A.Compose:
+def get_train_transform(img_size: int, seed: int = 42) -> A.Compose:
     """学習用augmentationを取得"""
     return A.Compose(
         [
@@ -46,18 +46,20 @@ def get_train_transform(img_size: int) -> A.Compose:
             A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1, p=0.5),
             A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
             ToTensorV2(),
-        ]
+        ],
+        seed=seed,
     )
 
 
-def get_val_transform(img_size: int) -> A.Compose:
+def get_val_transform(img_size: int, seed: int = 42) -> A.Compose:
     """検証/テスト用変換を取得"""
     return A.Compose(
         [
             A.Resize(img_size, img_size),
             A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
             ToTensorV2(),
-        ]
+        ],
+        seed=seed,
     )
 
 
@@ -256,6 +258,7 @@ class IoUStratifiedValidationDataset(Dataset):
         crop_dir: Path,
         transform: A.Compose,
         cache_images: bool = False,
+        seed: int = 42,
     ):
         """
         Args:
@@ -263,6 +266,7 @@ class IoUStratifiedValidationDataset(Dataset):
             crop_dir: クロップ画像が保存されているディレクトリ
             transform: 画像変換
             cache_images: 画像をキャッシュするか
+            seed: ランダムシード
         """
         # metadataから個別のbboxエントリを展開
         self.entries = []
@@ -285,6 +289,7 @@ class IoUStratifiedValidationDataset(Dataset):
         self.transform = transform
         self.cache_images = cache_images
         self.image_cache = {}
+        self.seed = seed
 
     def __len__(self) -> int:
         return len(self.entries)
@@ -423,6 +428,10 @@ class IoUStratifiedValidationDataset(Dataset):
         return (x, y, w, h, 1.0)
 
     def __getitem__(self, idx: int) -> dict:
+        # 再現性のため、idxベースの固定シードを設定
+        np.random.seed(self.seed + idx)
+        random.seed(self.seed + idx)
+
         entry = self.entries[idx]
         frame_key = entry["frame_key"]
 
@@ -506,12 +515,13 @@ def create_iou_stratified_val_dataloader(
     Returns:
         DataLoader
     """
-    transform = get_val_transform(img_size)
+    transform = get_val_transform(img_size, seed=seed)
 
     dataset = IoUStratifiedValidationDataset(
         metadata_dict=metadata_dict,
         crop_dir=crop_dir,
         transform=transform,
+        seed=seed,
     )
 
     generator = torch.Generator()
@@ -524,7 +534,7 @@ def create_iou_stratified_val_dataloader(
         num_workers=num_workers,
         pin_memory=True,
         drop_last=False,
-        persistent_workers=num_workers > 0,
+        persistent_workers=False,  # 再現性のためFalse
         prefetch_factor=2 if num_workers > 0 else None,
         worker_init_fn=worker_init_fn if num_workers > 0 else None,
         generator=generator,
@@ -546,7 +556,9 @@ def create_dataloader(
 ) -> torch.utils.data.DataLoader:
     """データローダーを作成"""
     transform = (
-        get_train_transform(img_size) if is_train else get_val_transform(img_size)
+        get_train_transform(img_size, seed=seed)
+        if is_train
+        else get_val_transform(img_size, seed=seed)
     )
 
     if not is_predict:
@@ -575,7 +587,7 @@ def create_dataloader(
         num_workers=num_workers,
         pin_memory=True,
         drop_last=is_train,
-        persistent_workers=num_workers > 0,
+        persistent_workers=False,  # 再現性のためFalse
         prefetch_factor=2 if num_workers > 0 else None,
         worker_init_fn=worker_init_fn if num_workers > 0 else None,
         generator=generator,

@@ -25,7 +25,7 @@ def worker_init_fn(worker_id: int) -> None:
     random.seed(worker_seed)
 
 
-def get_frame_train_transform(img_size: int) -> A.Compose:
+def get_frame_train_transform(img_size: int, seed: int = 42) -> A.Compose:
     """学習用augmentationを取得（クロップは別途行うのでResize不要）"""
     return A.Compose(
         [
@@ -37,7 +37,8 @@ def get_frame_train_transform(img_size: int) -> A.Compose:
             A.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1, p=0.5),
             A.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
             ToTensorV2(),
-        ]
+        ],
+        seed=seed,
     )
 
 
@@ -172,6 +173,7 @@ class FrameDataset(Dataset):
         min_main_visibility: float = 0.5,
         max_retry: int = 10,
         use_hard_label: bool = False,
+        seed: int = 42,
     ):
         """
         Args:
@@ -184,6 +186,7 @@ class FrameDataset(Dataset):
             min_main_visibility: 少なくとも1つのbboxがこの可視率以上である必要
             max_retry: 人が写っていない場合の再クロップ最大試行回数
             use_hard_label: Trueの場合、最大面積のbboxのラベルをハードラベルで返す
+            seed: ランダムシード
         """
         self.metadata_list = list(metadata_dict.values())
         self.crop_dir = Path(crop_dir)
@@ -194,6 +197,7 @@ class FrameDataset(Dataset):
         self.min_main_visibility = min_main_visibility
         self.max_retry = max_retry
         self.use_hard_label = use_hard_label
+        self.seed = seed
 
     def __len__(self) -> int:
         return len(self.metadata_list)
@@ -300,6 +304,10 @@ class FrameDataset(Dataset):
             return crop, soft_labels
 
     def __getitem__(self, idx: int) -> dict:
+        # 再現性のため、idxベースの固定シードを設定
+        np.random.seed(self.seed + idx)
+        random.seed(self.seed + idx)
+
         metadata = self.metadata_list[idx]
         frame_key = metadata["frame_key"]
 
@@ -358,7 +366,7 @@ def create_frame_dataloader(
         use_hard_label: Trueの場合、最大面積のbboxのラベルをハードラベルで返す（ArcFace用）
         seed: ランダムシード
     """
-    transform = get_frame_train_transform(img_size) if is_train else None
+    transform = get_frame_train_transform(img_size, seed=seed) if is_train else None
 
     dataset = FrameDataset(
         metadata_dict=metadata_dict,
@@ -370,6 +378,7 @@ def create_frame_dataloader(
         min_main_visibility=min_main_visibility,
         max_retry=max_retry,
         use_hard_label=use_hard_label,
+        seed=seed,
     )
 
     # 再現性のためのgeneratorを作成
@@ -383,7 +392,7 @@ def create_frame_dataloader(
         num_workers=num_workers,
         pin_memory=True,
         drop_last=is_train,
-        persistent_workers=num_workers > 0,
+        persistent_workers=False,  # 再現性のためFalse
         prefetch_factor=2 if num_workers > 0 else None,
         worker_init_fn=worker_init_fn if num_workers > 0 else None,
         generator=generator,
