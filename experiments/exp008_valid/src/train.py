@@ -11,7 +11,7 @@ import torch.nn.functional as F
 import torch.utils.data
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
-from src.datasets import create_dataloader
+from src.datasets import create_dataloader, create_val_dataloader
 from src.datasets_frame import create_frame_dataloader, load_frame_metadata
 from src.mixup_arcface import LossMixup, train_one_epoch_arcface_mixup
 from src.mixup_soft import SoftLabelMixup
@@ -142,6 +142,68 @@ def validate_arcface(
         _, preds = outputs.max(1)
         correct += (preds == labels).sum().item()
         num_samples += images.size(0)
+
+        all_preds.extend(preds.cpu().numpy())
+        all_labels.extend(labels.cpu().numpy())
+
+    accuracy = correct / num_samples
+    macro_f1 = f1_score(all_labels, all_preds, average="macro")
+
+    return total_loss / num_samples, accuracy, macro_f1
+
+
+@torch.no_grad()
+def validate_arcface_multicrop(
+    model: nn.Module,
+    loader: torch.utils.data.DataLoader,
+    criterion: nn.Module,
+    device: str,
+    model_ema: ModelEmaV3 = None,
+) -> tuple[float, float, float]:
+    """マルチクロップ検証: 複数クロップのembedding平均で評価
+
+    Args:
+        model: ArcFaceモデル
+        loader: create_val_dataloaderで作成したマルチクロップローダー
+        criterion: 損失関数
+        device: デバイス
+        model_ema: EMAモデル（オプション）
+
+    Returns:
+        (平均損失, 精度, マクロF1スコア)
+    """
+    eval_model = model_ema.module if model_ema is not None else model
+    eval_model.eval()
+
+    total_loss = 0.0
+    correct = 0
+    num_samples = 0
+    all_preds = []
+    all_labels = []
+
+    for batch in loader:
+        # images: [B, num_crops, C, H, W]
+        images = batch["images"].to(device)
+        labels = batch["labels"].to(device)
+        B, num_crops, C, H, W = images.shape
+
+        # 全クロップをフラットにして推論
+        images_flat = images.view(B * num_crops, C, H, W)
+        
+        # embeddingを取得
+        embeddings = eval_model.get_embedding(images_flat)
+        
+        # 人物ごとに平均 [B * num_crops, dim] -> [B, num_crops, dim] -> [B, dim]
+        embeddings = embeddings.view(B, num_crops, -1).mean(dim=1)
+        
+        # 平均embeddingで分類（ArcFaceヘッドを使用）
+        outputs = eval_model.arc_margin(embeddings, labels)
+        loss = criterion(outputs, labels)
+
+        total_loss += loss.item() * B
+        _, preds = outputs.max(1)
+        correct += (preds == labels).sum().item()
+        num_samples += B
 
         all_preds.extend(preds.cpu().numpy())
         all_labels.extend(labels.cpu().numpy())
@@ -416,17 +478,32 @@ def train_main(cfg, LOGGER):
                 crop_dir=crop_dir,
             )
 
-        # 検証: 従来のPlayerDataset（テストデータとの互換性のため）
-        crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None
-        val_loader = create_dataloader(
-            val_data,
-            cfg.exp.image_dir,
-            cfg.exp.img_size,
-            cfg.exp.batch_size,
-            cfg.exp.num_workers,
-            is_train=False,
-            crop_dir=crop_dir,
-        )
+        # 検証データローダー作成
+        if cfg.exp.use_multi_crop_val:
+            # マルチクロップ検証（テストデータとの乖離を減らす）
+            val_loader = create_val_dataloader(
+                val_data,
+                cfg.exp.image_dir,
+                cfg.exp.img_size,
+                cfg.exp.batch_size,
+                cfg.exp.num_workers,
+                num_crops=cfg.exp.val_num_crops,
+                min_iou=cfg.exp.val_min_iou,
+                area_scale_range=cfg.exp.val_area_scale_range,
+            )
+            LOGGER.info(f"Using multi-crop validation: {cfg.exp.val_num_crops} crops per person")
+        else:
+            # 従来のPlayerDataset
+            crop_dir = cfg.exp.crop_dir / "train" if cfg.exp.use_crops else None
+            val_loader = create_dataloader(
+                val_data,
+                cfg.exp.image_dir,
+                cfg.exp.img_size,
+                cfg.exp.batch_size,
+                cfg.exp.num_workers,
+                is_train=False,
+                crop_dir=crop_dir,
+            )
 
         # モデル作成
         model = create_model(
@@ -532,9 +609,14 @@ def train_main(cfg, LOGGER):
                     cfg.exp.device,
                     model_ema,
                 )
-                val_loss, val_acc, val_f1 = validate_arcface(
-                    model, val_loader, val_criterion, cfg.exp.device, model_ema
-                )
+                if cfg.exp.use_multi_crop_val:
+                    val_loss, val_acc, val_f1 = validate_arcface_multicrop(
+                        model, val_loader, val_criterion, cfg.exp.device, model_ema
+                    )
+                else:
+                    val_loss, val_acc, val_f1 = validate_arcface(
+                        model, val_loader, val_criterion, cfg.exp.device, model_ema
+                    )
             else:
                 # ソフトラベル/従来の訓練
                 train_loss = train_one_epoch_soft(
