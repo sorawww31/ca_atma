@@ -17,7 +17,7 @@ from torch.utils.data import Dataset
 
 def worker_init_fn(worker_id: int) -> None:
     """DataLoaderのワーカー初期化関数（再現性確保用）
-    
+
     各ワーカーで異なるが決定的なシードを設定する。
     """
     worker_seed = torch.initial_seed() % 2**32
@@ -28,7 +28,7 @@ def worker_init_fn(worker_id: int) -> None:
 def get_frame_train_transform(img_size: int) -> A.Compose:
     """学習用augmentationを取得（クロップは別途行うのでResize不要）"""
     return A.Compose(
-        [   
+        [
             A.Resize(img_size, img_size),
             A.HorizontalFlip(p=0.5),
             A.ShiftScaleRotate(
@@ -200,7 +200,7 @@ class FrameDataset(Dataset):
 
     def _get_random_crop(self, img: np.ndarray, metadata: dict):
         """ランダムクロップを行い、ラベルを計算（有効なクロップが見つかるまで再試行）
-        
+
         有効なクロップの条件:
         1. 少なくとも1人は写っている
         2. 少なくとも1つのbboxがmin_main_visibility以上の可視率を持つ
@@ -210,7 +210,7 @@ class FrameDataset(Dataset):
             use_hard_label=True: (crop, hard_label)
         """
         h, w = img.shape[:2]
-        
+
         # クロップ面積の制約: 7000 <= crop_w * crop_h <= 25000
         min_area = 7000
         max_area = 25000
@@ -218,18 +218,18 @@ class FrameDataset(Dataset):
         for _ in range(self.max_retry):
             # ランダムにクロップ面積を決定
             target_area = np.random.randint(min_area, max_area + 1)
-            
+
             # ランダムにアスペクト比を決定（0.5 ~ 2.0の範囲）
             aspect_ratio = np.random.uniform(0.5, 2.0)
-            
+
             # crop_w と crop_h を計算
             crop_w = int(np.sqrt(target_area * aspect_ratio))
             crop_h = int(target_area / crop_w)
-            
+
             # 画像サイズを超えないよう調整
             crop_w = min(crop_w, w)
             crop_h = min(crop_h, h)
-            
+
             # クロップ位置を決定
             max_x = max(0, w - crop_w)
             max_y = max(0, h - crop_h)
@@ -249,7 +249,7 @@ class FrameDataset(Dataset):
                 )
                 # 有効なクロップか確認
                 if hard_label >= 0 and max_visibility >= self.min_main_visibility:
-                    crop = img[crop_y:crop_y + crop_h, crop_x:crop_x + crop_w]
+                    crop = img[crop_y : crop_y + crop_h, crop_x : crop_x + crop_w]
                     return crop, hard_label
             else:
                 # ソフトラベル計算
@@ -264,7 +264,7 @@ class FrameDataset(Dataset):
                 )
                 # 有効なクロップか確認
                 if soft_labels.sum() > 0 and max_visibility >= self.min_main_visibility:
-                    crop = img[crop_y:crop_y + crop_h, crop_x:crop_x + crop_w]
+                    crop = img[crop_y : crop_y + crop_h, crop_x : crop_x + crop_w]
                     return crop, soft_labels
 
         # max_retry回試行しても有効なクロップが見つからなかった場合、
@@ -273,7 +273,7 @@ class FrameDataset(Dataset):
         max_y = max(0, h - crop_h)
         crop_x = np.random.randint(0, max_x + 1) if max_x > 0 else 0
         crop_y = np.random.randint(0, max_y + 1) if max_y > 0 else 0
-        crop = img[crop_y:crop_y + crop_h, crop_x:crop_x + crop_w]
+        crop = img[crop_y : crop_y + crop_h, crop_x : crop_x + crop_w]
 
         if self.use_hard_label:
             hard_label, _ = calculate_hard_label(
@@ -350,11 +350,13 @@ def create_frame_dataloader(
     min_main_visibility: float = 0.5,
     max_retry: int = 10,
     use_hard_label: bool = False,
+    seed: int = 42,
 ) -> torch.utils.data.DataLoader:
     """フレームデータローダーを作成
-    
+
     Args:
         use_hard_label: Trueの場合、最大面積のbboxのラベルをハードラベルで返す（ArcFace用）
+        seed: ランダムシード
     """
     transform = get_frame_train_transform(img_size) if is_train else None
 
@@ -372,8 +374,8 @@ def create_frame_dataloader(
 
     # 再現性のためのgeneratorを作成
     generator = torch.Generator()
-    generator.manual_seed(42)
-    
+    generator.manual_seed(seed)
+
     return torch.utils.data.DataLoader(
         dataset,
         batch_size=batch_size,

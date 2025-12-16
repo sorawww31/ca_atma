@@ -1,6 +1,8 @@
 """選手再識別の学習スクリプト（ソフトラベル・ArcFace対応版）"""
 
 import os
+
+os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
 import random
 
 import numpy as np
@@ -9,6 +11,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.data
+import wandb
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets_frame import create_frame_dataloader, load_frame_metadata
@@ -19,8 +22,6 @@ from src.models import create_model
 from src.nms import apply_nms_per_frame
 from timm.utils import ModelEmaV3
 from transformers import get_cosine_schedule_with_warmup
-
-import wandb
 
 
 def train_one_epoch_soft(
@@ -436,8 +437,9 @@ def set_seed(seed: int = 42, deterministic: bool = True) -> None:
         # cuDNNの決定的モードを有効化
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
+        # cuBLAS (CUDA >= 10.2) の決定的動作に必要
         # PyTorch 1.8+の決定的アルゴリズム設定
-        # torch.use_deterministic_algorithms(True, warn_only=True)
+        torch.use_deterministic_algorithms(True, warn_only=True)
 
 
 def get_frame_key(row: pd.Series) -> str:
@@ -513,6 +515,7 @@ def train_main(cfg, LOGGER):
                 min_main_visibility=cfg.exp.min_main_visibility,
                 max_retry=cfg.exp.max_retry,
                 use_hard_label=cfg.exp.use_arcface,  # ArcFace使用時はハードラベル
+                seed=cfg.exp.seed,
             )
         else:
             # 従来のPlayerDataset
@@ -525,6 +528,7 @@ def train_main(cfg, LOGGER):
                 cfg.exp.num_workers,
                 is_train=True,
                 crop_dir=crop_dir,
+                seed=cfg.exp.seed,
             )
 
         # 検証データローダー作成
@@ -543,6 +547,7 @@ def train_main(cfg, LOGGER):
                 img_size=cfg.exp.img_size,
                 batch_size=cfg.exp.batch_size,
                 num_workers=cfg.exp.num_workers,
+                seed=cfg.exp.seed,
             )
             LOGGER.info(
                 "Using IoU-stratified validation: 6 IoU levels (1.0, 0.9, 0.8, 0.7, 0.6, 0.5)"
@@ -558,6 +563,7 @@ def train_main(cfg, LOGGER):
                 cfg.exp.num_workers,
                 is_train=False,
                 crop_dir=crop_dir,
+                seed=cfg.exp.seed,
             )
 
         # モデル作成
@@ -739,6 +745,7 @@ def train_main(cfg, LOGGER):
                 cfg.exp.num_workers,
                 is_train=False,  # 拡張なし
                 crop_dir=crop_dir,
+                seed=cfg.exp.seed,
             )
 
             # プロトタイプを計算

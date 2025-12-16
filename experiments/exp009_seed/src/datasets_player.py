@@ -491,6 +491,7 @@ def create_iou_stratified_val_dataloader(
     img_size: int,
     batch_size: int,
     num_workers: int,
+    seed: int = 42,
 ) -> torch.utils.data.DataLoader:
     """IoU層別検証用データローダーを作成
 
@@ -500,6 +501,7 @@ def create_iou_stratified_val_dataloader(
         img_size: 画像サイズ
         batch_size: バッチサイズ
         num_workers: ワーカー数
+        seed: ランダムシード
 
     Returns:
         DataLoader
@@ -513,7 +515,7 @@ def create_iou_stratified_val_dataloader(
     )
 
     generator = torch.Generator()
-    generator.manual_seed(42)
+    generator.manual_seed(seed)
 
     return torch.utils.data.DataLoader(
         dataset,
@@ -540,6 +542,7 @@ def create_dataloader(
     is_test: bool = False,
     is_predict: bool = False,
     crop_dir: Path = None,
+    seed: int = 42,
 ) -> torch.utils.data.DataLoader:
     """データローダーを作成"""
     transform = (
@@ -563,7 +566,7 @@ def create_dataloader(
 
     # 再現性のためのgeneratorを作成
     generator = torch.Generator()
-    generator.manual_seed(42)
+    generator.manual_seed(seed)
 
     return torch.utils.data.DataLoader(
         dataset,
