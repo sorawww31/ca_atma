@@ -1,7 +1,5 @@
 """submission用推論スクリプト"""
 
-import pathlib
-
 import numpy as np
 import pandas as pd
 import torch
@@ -115,8 +113,8 @@ def inference_main(cfg, LOGGER):
     preds_side = np.argmax(avg_probas_side, axis=1).tolist()
     preds_top = np.argmax(avg_probas_top, axis=1).tolist()
 
-    LOGGER.debug(f"side predictions: {len(preds_side)}")
-    LOGGER.debug(f"top predictions: {len(preds_top)}")
+    LOGGER.info(f"side predictions: {len(preds_side)}")
+    LOGGER.info(f"top predictions: {len(preds_top)}")
 
     # submission作成（sample_submissionに従いsideのみ）
     submission = pd.DataFrame({"label_id": preds_side})

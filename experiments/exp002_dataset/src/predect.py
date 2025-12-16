@@ -1,7 +1,5 @@
 """submission用推論スクリプト"""
 
-import pathlib
-
 import numpy as np
 import pandas as pd
 import torch
@@ -97,7 +95,7 @@ def inference_main(cfg, LOGGER):
     # 最も確率の高いクラスを予測として選ぶ
     preds = np.argmax(avg_probas, axis=1).tolist()
 
-    LOGGER.debug(f"predictions: {len(preds)}")
+    LOGGER.info(f"predictions: {len(preds)}")
 
     # submission作成（sample_submissionに従いsideのみ）
     submission = pd.DataFrame({"label_id": preds})
