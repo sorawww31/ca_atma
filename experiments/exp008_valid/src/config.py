@@ -28,8 +28,8 @@ class ExpConfig:
 
     mixup_alpha: float = 1.0
     cutmix_alpha: float = 1.0
-    mix_prob: float = 1.0
-    switch_prob: float = 0
+    mix_prob: float = 0.1
+    switch_prob: float = 1.0
 
     optimizer: str = "AdamW"
     scheduler: str = "CosineAnnealingLR"
@@ -88,10 +88,14 @@ class ExpConfig:
     # TTA (Test Time Augmentation) settings
     use_tta: bool = True  # TTAを使用するか
     tta_hflip: bool = True  # 水平フリップTTAを使用するか
-    tta_scales: Optional[list] = field(default_factory=lambda: [0.9, 1.0, 1.1])  # Multi-scaleの倍率リスト（例: [0.9, 1.0, 1.1]）
+    tta_scales: Optional[list] = field(
+        default_factory=lambda: [0.9, 1.0, 1.1]
+    )  # Multi-scaleの倍率リスト（例: [0.9, 1.0, 1.1]）
 
     # Validation multi-crop settings
     use_multi_crop_val: bool = True  # マルチクロップ検証を使用するか
     val_num_crops: int = 5  # 検証時の1人あたりクロップ数
     val_min_iou: float = 0.5  # クロップの最小IoU
-    val_area_scale_range: tuple = field(default_factory=lambda: (0.75, 1.25))  # 面積スケール範囲
+    val_area_scale_range: tuple = field(
+        default_factory=lambda: (0.75, 1.25)
+    )  # 面積スケール範囲
