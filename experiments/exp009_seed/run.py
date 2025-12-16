@@ -69,6 +69,9 @@ def init_directories(cfg: Config):
     cfg.exp.frame_crop_dir = cfg.env.input_dir / "frame_crops"
     cfg.exp.frame_metadata_path = cfg.exp.frame_crop_dir / "frame_metadata.json"
 
+    # IoU層別検証クロップのパス
+    cfg.exp.preprocessed_iou_dir = cfg.exp.crop_dir / "val_iou"
+
     return cfg
 
 
@@ -130,6 +133,25 @@ def main(
                 min_size=cfg.exp.img_size,
                 num_workers=cfg.exp.num_workers,
                 iou_thr=cfg.exp.nms_iou_thr,
+            )
+
+        # IoU層別検証用クロップ（事前生成で高速化）
+        if cfg.exp.use_multi_crop_val and not cfg.exp.skip_preprocess:
+            from src.datasets_frame import load_frame_metadata
+            from src.preprocess_iou_crops import preprocess_iou_crops
+
+            # 出力ディレクトリ設定
+            cfg.exp.preprocessed_iou_dir = cfg.exp.crop_dir / "val_6Iou"
+
+            # frame_metadataを読み込み
+            frame_metadata = load_frame_metadata(cfg.exp.frame_metadata_path)
+            LOGGER.info(f"Preprocessing IoU crops to: {cfg.exp.preprocessed_iou_dir}")
+
+            preprocess_iou_crops(
+                metadata_dict=frame_metadata,
+                frame_crop_dir=cfg.exp.frame_crop_dir,
+                output_dir=cfg.exp.preprocessed_iou_dir,
+                seed=cfg.exp.seed,
             )
 
         train_main(cfg, LOGGER)

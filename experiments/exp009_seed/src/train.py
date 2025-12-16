@@ -15,7 +15,10 @@ import wandb
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets_frame import create_frame_dataloader, load_frame_metadata
-from src.datasets_player import create_dataloader, create_iou_stratified_val_dataloader
+from src.datasets_player import (
+    create_dataloader,
+    create_preprocessed_iou_val_dataloader,
+)
 from src.mixup_arcface import LossMixup, train_one_epoch_arcface_mixup
 from src.mixup_soft import SoftLabelMixup
 from src.models import create_model
@@ -533,24 +536,22 @@ def train_main(cfg, LOGGER):
 
         # 検証データローダー作成
         if cfg.exp.use_multi_crop_val:
-            # IoU層別クロップ検証（テストデータとの乖離を減らす）
-            # 検証用のframe_keyを抽出
-            val_frame_keys = set(val_data["frame_key"].unique())
-            val_metadata = {
-                k: v for k, v in frame_metadata.items() if k in val_frame_keys
-            }
-            LOGGER.info(f"Validation frames: {len(val_metadata)}")
-
-            val_loader = create_iou_stratified_val_dataloader(
-                metadata_dict=val_metadata,
-                crop_dir=cfg.exp.frame_crop_dir,
+            # 事前生成IoUクロップを使用
+            if cfg.exp.preprocessed_iou_dir is None:
+                raise ValueError(
+                    "use_multi_crop_val=True requires preprocessed_iou_dir. "
+                    "Run with skip_preprocess=false first."
+                )
+            val_loader = create_preprocessed_iou_val_dataloader(
+                df=val_data,
+                preprocessed_dir=cfg.exp.preprocessed_iou_dir,
                 img_size=cfg.exp.img_size,
                 batch_size=cfg.exp.batch_size,
                 num_workers=cfg.exp.num_workers,
                 seed=cfg.exp.seed,
             )
             LOGGER.info(
-                "Using IoU-stratified validation: 6 IoU levels (1.0, 0.9, 0.8, 0.7, 0.6, 0.5)"
+                f"Using preprocessed IoU crops from: {cfg.exp.preprocessed_iou_dir}"
             )
         else:
             # 従来のPlayerDataset

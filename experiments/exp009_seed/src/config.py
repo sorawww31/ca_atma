@@ -12,7 +12,7 @@ load_dotenv()
 class ExpConfig:
     image_dir: Path = Path("")
     crop_dir: Path = Path("")
-    use_crops: bool = True  # 事前クロップ済み画像を使用（高速化）
+    use_crops: bool = False  # 事前クロップ済み画像を使用（高速化）
     # モデル設定
     model_name: str = "tf_efficientnetv2_b3.in21k_ft_in1k"
     num_classes: int = 11  # label_id 0-10
@@ -99,3 +99,8 @@ class ExpConfig:
     val_area_scale_range: tuple = field(
         default_factory=lambda: (0.75, 1.25)
     )  # 面積スケール範囲
+
+    # 事前生成IoUクロップ設定
+    preprocessed_iou_dir: Optional[Path] = (
+        None  # 事前生成IoUクロップのディレクトリ（Noneの場合はオンザフライ生成）
+    )
