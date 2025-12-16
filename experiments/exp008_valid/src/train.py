@@ -9,7 +9,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.data
-import wandb
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets_frame import create_frame_dataloader, load_frame_metadata
@@ -20,6 +19,8 @@ from src.models import create_model
 from src.nms import apply_nms_per_frame
 from timm.utils import ModelEmaV3
 from transformers import get_cosine_schedule_with_warmup
+
+import wandb
 
 
 def train_one_epoch_soft(
@@ -234,7 +235,11 @@ def validate_arcface_iou_stratified(
         iou_f1_scores[name] = iou_f1
 
     # LOGGERで7つのF1を出力
-    f1_str = None
+    # LOGGERで7つのF1を出力
+    f1_str = f"[Epoch {epoch_idx}] F1: avg={avg_f1:.4f}"
+    for name in IOU_LEVEL_NAMES:
+        f1_str += f", {name}={iou_f1_scores[name]:.4f}"
+
     # 精度（平均embeddingベース）
     correct = sum(1 for pred, label in zip(avg_preds, all_labels) if pred == label)
     accuracy = correct / num_samples
@@ -648,6 +653,7 @@ def train_main(cfg, LOGGER):
         best_epoch = 0
 
         for epoch in range(cfg.exp.epochs):
+            f1_str = None
             if cfg.exp.use_arcface:
                 # ArcFace訓練（Loss Mixup対応）
                 train_loss = train_one_epoch_arcface_mixup(
