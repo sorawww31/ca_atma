@@ -4,7 +4,6 @@
 """
 
 import json
-import random
 from pathlib import Path
 
 import cv2
@@ -134,8 +133,8 @@ class FrameDataset(Dataset):
             return crop, soft_labels
 
     def __getitem__(self, idx: int) -> dict:
-        np.random.seed(self.seed + idx)
-        random.seed(self.seed + idx)
+        # np.random.seed(self.seed + idx)
+        # random.seed(self.seed + idx)
 
         metadata = self.metadata_list[idx]
         frame_key = metadata["frame_key"]
