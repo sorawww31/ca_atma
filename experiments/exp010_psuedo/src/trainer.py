@@ -3,12 +3,13 @@
 train.pyから抽出した訓練/検証/プロトタイプ計算ロジック。
 """
 
+import random
+
 import pandas as pd
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import torch.utils.data
-import wandb
 from sklearn.metrics import f1_score
 from sklearn.model_selection import StratifiedGroupKFold
 from src.datasets_frame import create_frame_dataloader, load_frame_metadata
@@ -21,6 +22,8 @@ from src.models import create_model
 from src.nms import apply_nms_per_frame
 from src.utils import get_frame_key, get_optimizer, set_seed
 from timm.utils import ModelEmaV3
+
+import wandb
 
 
 class Trainer:
@@ -69,9 +72,8 @@ class Trainer:
 
             fold_acc, fold_f1 = self._train_fold(train_df, train_idx, val_idx, fold)
             fold_results.append({"fold": fold, "acc": fold_acc, "f1": fold_f1})
-            
-        self._output_train_summary(fold_results)
 
+        self._output_train_summary(fold_results)
 
     def _train_fold(self, train_df, train_idx, val_idx, fold):
         """単一foldの訓練
@@ -466,7 +468,7 @@ def train_main(cfg, logger):
 
 class PseudoLabelTrainer(Trainer):
     """擬似ラベルを用いた訓練パイプライン
-    
+
     Fold Kの学習時は、Fold K以外のモデルで生成した擬似ラベルのみを使用し、
     データリークを防止する。
     """
@@ -533,18 +535,34 @@ class PseudoLabelTrainer(Trainer):
         return fold_results
 
     def _run_all_folds_with_pseudo(self, train_df, iteration):
-        """全Foldを擬似ラベル付きで学習"""
+        """全Foldを擬似ラベル付きで学習（事前生成方式）
+
+        訓練前に全Foldの擬似ラベルを事前生成することで、
+        全Foldで同じIterationのモデルを使用してバランスを保つ。
+        """
+        # Step 1: 全Foldの擬似ラベルを事前生成（現在のモデルで）
+        self.logger.info("=" * 50)
+        self.logger.info(
+            f"Pre-generating pseudo-labels for all folds using Iteration {iteration - 1} models"
+        )
+        self.logger.info("=" * 50)
+        pseudo_labels_all_folds = self._generate_all_pseudo_labels()
+
+        for fold in self.cfg.exp.folds:
+            self.logger.info(
+                f"[Fold {fold + 1}] Pre-generated {len(pseudo_labels_all_folds[fold])} pseudo-labels "
+                f"(threshold={self.cfg.exp.pseudo_label_threshold})"
+            )
+
+        # Step 2: 各Foldを訓練
+        self.logger.info("=" * 50)
+        self.logger.info("Starting training with pre-generated pseudo-labels")
+        self.logger.info("=" * 50)
         fold_results = []
         for fold in self.cfg.exp.folds:
             train_idx, val_idx = self.fold_splits[fold]
-            
-            # Fold K以外のモデルで擬似ラベル生成
-            pseudo_df = self._generate_pseudo_labels_for_fold(fold)
-            self.logger.info(
-                f"[Fold {fold + 1}] Generated {len(pseudo_df)} pseudo-labels "
-                f"(threshold={self.cfg.exp.pseudo_label_threshold})"
-            )
-            
+            pseudo_df = pseudo_labels_all_folds[fold]
+
             # 擬似ラベル付き学習
             fold_acc, fold_f1 = self._train_fold_with_pseudo(
                 train_df, train_idx, val_idx, fold, pseudo_df, iteration
@@ -552,9 +570,99 @@ class PseudoLabelTrainer(Trainer):
             fold_results.append({"fold": fold, "acc": fold_acc, "f1": fold_f1})
         return fold_results
 
+    def _generate_all_pseudo_labels(self) -> dict:
+        """全Foldの擬似ラベルを事前生成
+
+        データリーク防止: 各Foldの擬似ラベルは、そのFold以外のモデルで生成。
+
+        Returns:
+            {fold: pseudo_df} の辞書
+        """
+        # 1. 全Foldのモデルとプロトタイプをロード
+        all_models = {}
+        all_prototypes = {}
+        for fold in self.cfg.exp.folds:
+            all_models[fold] = self._load_model_for_fold(fold)
+            proto_path = self.cfg.env.exp_output_dir / f"prototypes_{fold}.pt"
+            proto_data = torch.load(proto_path, map_location="cpu", weights_only=False)
+            all_prototypes[fold] = proto_data["prototypes"]
+
+        # 2. テストデータローダー作成
+        test_loader = create_dataloader(
+            self.test_df,
+            self.cfg.env.input_dir,
+            self.cfg.exp.img_size,
+            self.cfg.exp.batch_size,
+            self.cfg.exp.num_workers,
+            is_train=False,
+            is_test=True,
+            is_predict=True,
+            seed=self.cfg.exp.seed,
+        )
+
+        # 3. 全モデルの埋め込みを事前計算
+        all_embeddings = {}
+        for fold in self.cfg.exp.folds:
+            all_embeddings[fold] = self._extract_embeddings(
+                all_models[fold], test_loader
+            )
+            self.logger.info(f"Extracted embeddings for Fold {fold + 1}")
+
+        # 4. 各Foldの擬似ラベルを生成（そのFold以外のモデルで）
+        pseudo_labels_all_folds = {}
+        for target_fold in self.cfg.exp.folds:
+            other_folds = [f for f in self.cfg.exp.folds if f != target_fold]
+            self.logger.info(
+                f"[Fold {target_fold + 1}] Generating pseudo-labels using folds: {[f + 1 for f in other_folds]}"
+            )
+
+            # プロトタイプを平均（target_fold以外）
+            avg_prototypes = F.normalize(
+                torch.stack([all_prototypes[f] for f in other_folds]).mean(dim=0),
+                p=2,
+                dim=1,
+            ).to(self.device)
+
+            # 埋め込みを平均（target_fold以外）
+            avg_embeddings = F.normalize(
+                torch.stack([all_embeddings[f] for f in other_folds]).mean(dim=0),
+                p=2,
+                dim=1,
+            )
+
+            # 類似度計算
+            similarities = F.linear(avg_embeddings, avg_prototypes)
+            max_sims, max_indices = similarities.max(dim=1)
+
+            # 閾値以上のサンプルを選択
+            mask = max_sims >= self.cfg.exp.pseudo_label_threshold
+
+            # 擬似ラベルDataFrame作成
+            pseudo_df = self.test_df[mask.cpu().numpy()].copy()
+            pseudo_df["label_id"] = max_indices[mask].cpu().numpy()
+            pseudo_df["pseudo_similarity"] = max_sims[mask].cpu().numpy()
+            pseudo_df["is_pseudo"] = True
+
+            pseudo_labels_all_folds[target_fold] = pseudo_df
+
+            # ラベル分布ログ
+            if len(pseudo_df) > 0:
+                label_counts = pseudo_df["label_id"].value_counts()
+                self.logger.info(
+                    f"[Fold {target_fold + 1}] Pseudo-labels: {len(pseudo_df)} samples, "
+                    f"{len(label_counts)} unique labels"
+                )
+
+        # 5. クリーンアップ
+        for model in all_models.values():
+            del model
+        torch.cuda.empty_cache()
+
+        return pseudo_labels_all_folds
+
     def _generate_pseudo_labels_for_fold(self, target_fold: int) -> pd.DataFrame:
         """Fold K以外のモデルを使って擬似ラベルを生成
-        
+
         データリーク防止: target_foldのモデルは使用しない
         """
         other_folds = [f for f in self.cfg.exp.folds if f != target_fold]
@@ -568,7 +676,7 @@ class PseudoLabelTrainer(Trainer):
         for fold in other_folds:
             model = self._load_model_for_fold(fold)
             models.append(model)
-            
+
             proto_path = self.cfg.env.exp_output_dir / f"prototypes_{fold}.pt"
             proto_data = torch.load(proto_path, map_location="cpu", weights_only=False)
             prototypes_list.append(proto_data["prototypes"])
@@ -596,7 +704,7 @@ class PseudoLabelTrainer(Trainer):
         for model in models:
             embeddings = self._extract_embeddings(model, test_loader)
             all_embeddings.append(embeddings)
-        
+
         # 平均埋め込み
         avg_embeddings = F.normalize(
             torch.stack(all_embeddings).mean(dim=0), p=2, dim=1
@@ -608,7 +716,7 @@ class PseudoLabelTrainer(Trainer):
 
         # 閾値以上のサンプルを選択
         mask = max_sims >= self.cfg.exp.pseudo_label_threshold
-        
+
         # 擬似ラベルDataFrame作成
         pseudo_df = self.test_df[mask.cpu().numpy()].copy()
         pseudo_df["label_id"] = max_indices[mask].cpu().numpy()
@@ -629,7 +737,9 @@ class PseudoLabelTrainer(Trainer):
 
     def _load_model_for_fold(self, fold: int):
         """指定Foldのモデルをロード"""
-        model_path = self.cfg.env.exp_output_dir / f"{self.cfg.exp.model_name}_{fold}.pth"
+        model_path = (
+            self.cfg.env.exp_output_dir / f"{self.cfg.exp.model_name}_{fold}.pth"
+        )
         model = create_model(
             model_name=self.cfg.exp.model_name,
             num_classes=self.cfg.exp.num_classes,
@@ -659,11 +769,13 @@ class PseudoLabelTrainer(Trainer):
             embeddings.append(emb.cpu())
         return torch.cat(embeddings, dim=0).to(self.device)
 
-    def _train_fold_with_pseudo(self, train_df, train_idx, val_idx, fold, pseudo_df, iteration):
+    def _train_fold_with_pseudo(
+        self, train_df, train_idx, val_idx, fold, pseudo_df, iteration
+    ):
         """擬似ラベル付きの単一Fold訓練"""
         train_data = train_df.iloc[train_idx].copy()
         val_data = train_df.iloc[val_idx]
-        
+
         # 擬似ラベルデータを訓練データに追加
         train_data["is_pseudo"] = False
         if len(pseudo_df) > 0:
@@ -717,8 +829,10 @@ class PseudoLabelTrainer(Trainer):
                 model_ema,
                 scaler,
             )
-            val_loss, val_acc, val_f1, f1_str, all_preds, all_labels = self._validate_with_error_analysis(
-                model, val_loader, criterion, model_ema, epoch
+            val_loss, val_acc, val_f1, f1_str, all_preds, all_labels = (
+                self._validate_with_error_analysis(
+                    model, val_loader, criterion, model_ema, epoch
+                )
             )
             scheduler.step()
 
@@ -755,11 +869,13 @@ class PseudoLabelTrainer(Trainer):
         """擬似ラベル込みの訓練ローダー作成"""
         # フレームベースではなく、プレイヤーベースのデータセットを使用
         # 擬似ラベルデータはテスト画像から来るため
-        
+
         if self.cfg.exp.use_frame_dataset:
             # 通常の訓練データ（フレームベース）
             train_frame_keys = set(
-                combined_train[~combined_train.get("is_pseudo", False)]["frame_key"].unique()
+                combined_train[~combined_train.get("is_pseudo", False)][
+                    "frame_key"
+                ].unique()
             )
             train_metadata = {
                 k: v for k, v in self.frame_metadata.items() if k in train_frame_keys
@@ -781,11 +897,12 @@ class PseudoLabelTrainer(Trainer):
                 use_hard_label=self.cfg.exp.use_arcface,
                 seed=self.cfg.exp.seed,
             )
-            
+
             # 擬似ラベルありの場合、結合データセットを作成
             pseudo_data = combined_train[combined_train.get("is_pseudo", False)]
             if len(pseudo_data) > 0:
                 from src.datasets_player import create_pseudo_label_dataloader
+
                 pseudo_loader = create_pseudo_label_dataloader(
                     pseudo_data,
                     self.cfg.env.input_dir,
@@ -797,7 +914,9 @@ class PseudoLabelTrainer(Trainer):
                 return CombinedDataLoader(frame_loader, pseudo_loader)
             return frame_loader
         else:
-            crop_dir = self.cfg.exp.crop_dir / "train" if self.cfg.exp.use_crops else None
+            crop_dir = (
+                self.cfg.exp.crop_dir / "train" if self.cfg.exp.use_crops else None
+            )
             return create_dataloader(
                 combined_train,
                 self.cfg.exp.image_dir,
@@ -810,7 +929,9 @@ class PseudoLabelTrainer(Trainer):
             )
 
     @torch.no_grad()
-    def _validate_with_error_analysis(self, model, loader, criterion, model_ema, epoch_idx):
+    def _validate_with_error_analysis(
+        self, model, loader, criterion, model_ema, epoch_idx
+    ):
         """IoU層別検証 + エラー分析用のpreds/labels返却"""
         eval_model = model_ema.module if model_ema is not None else model
         eval_model.eval()
@@ -864,46 +985,55 @@ class PseudoLabelTrainer(Trainer):
     def _log_per_label_error_analysis(self, preds, labels, fold):
         """Per-Label エラー分析をログ出力"""
         import numpy as np
-        
+
         preds = np.array(preds)
         labels = np.array(labels)
-        
+
         self.logger.info(f"\n[Fold {fold + 1}] Per-Label Error Analysis:")
         self.logger.info("-" * 80)
-        self.logger.info(f"{'Label':>6} | {'n_true':>8} | {'n_pred':>8} | {'n_correct':>10} | {'Precision':>10} | {'Recall':>10}")
+        self.logger.info(
+            f"{'Label':>6} | {'n_true':>8} | {'n_pred':>8} | {'n_correct':>10} | {'Precision':>10} | {'Recall':>10}"
+        )
         self.logger.info("-" * 80)
-        
+
         for label_id in range(self.cfg.exp.num_classes):
             n_true = (labels == label_id).sum()
             n_pred = (preds == label_id).sum()
             n_correct = ((preds == label_id) & (labels == label_id)).sum()
-            
+
             precision = n_correct / n_pred if n_pred > 0 else 0.0
             recall = n_correct / n_true if n_true > 0 else 0.0
-            
+
             self.logger.info(
                 f"{label_id:>6} | {n_true:>8} | {n_pred:>8} | {n_correct:>10} | {precision:>10.4f} | {recall:>10.4f}"
             )
-        
+
         self.logger.info("-" * 80)
 
 
 class CombinedDataLoader:
-    """複数のDataLoaderを交互に使用するラッパー"""
-    
-    def __init__(self, *loaders):
+    """複数のDataLoaderをシャッフルして結合するラッパー
+
+    全バッチを収集してシャッフルし、均一に分布させる。
+    """
+
+    def __init__(self, *loaders, seed=42):
         self.loaders = loaders
-    
+        self.seed = seed
+
     def __iter__(self):
-        iters = [iter(loader) for loader in self.loaders]
-        while iters:
-            for i, it in enumerate(iters):
-                try:
-                    yield next(it)
-                except StopIteration:
-                    iters.pop(i)
-                    break
-    
+        all_batches = []
+        # 全バッチを収集
+        for loader in self.loaders:
+            for batch in loader:
+                all_batches.append(batch)
+
+        # シャッフル
+        random.Random(self.seed).shuffle(all_batches)
+
+        for batch in all_batches:
+            yield batch
+
     def __len__(self):
         return sum(len(loader) for loader in self.loaders)
 
