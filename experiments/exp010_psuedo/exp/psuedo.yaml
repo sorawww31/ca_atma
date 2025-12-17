@@ -7,5 +7,5 @@ use_multi_crop_val: true
 
 # Pseudo-labeling test
 use_pseudo_label: true
-pseudo_label_iterations: 2
+pseudo_label_iterations: 1
 pseudo_label_threshold: 0.85
