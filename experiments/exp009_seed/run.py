@@ -4,17 +4,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import hydra
-import wandb
 from dotenv import load_dotenv
 from hydra.core.config_store import ConfigStore
 from hydra.core.hydra_config import HydraConfig
 from omegaconf import OmegaConf
 from src.config import ExpConfig
 from src.predictor import inference_main
-from src.preprocess import preprocess_crops
 from src.preprocess_frames import preprocess_frames
 from src.trainer import train_main
 
+import wandb
 from utils.env import EnvConfig
 from utils.logger import get_logger
 
@@ -70,7 +69,7 @@ def init_directories(cfg: Config):
     cfg.exp.frame_metadata_path = cfg.exp.frame_crop_dir / "frame_metadata.json"
 
     # IoU層別検証クロップのパス
-    cfg.exp.preprocessed_iou_dir = cfg.exp.crop_dir / "val_6Iou"
+    cfg.exp.preprocessed_iou_dir = cfg.exp.crop_dir / "val_iou"
 
     return cfg
 
@@ -111,17 +110,6 @@ def main(
     )
 
     if not cfg.exp.only_predict:
-        # 従来のbbox単位クロップ（検証データ用に必要）
-        if cfg.exp.use_crops and not cfg.exp.skip_preprocess:
-            preprocess_crops(
-                csv_path=cfg.env.input_dir / "train_meta.csv",
-                image_dir=cfg.exp.image_dir,
-                output_dir=cfg.exp.crop_dir / "train",
-                LOGGER=LOGGER,
-                num_workers=cfg.exp.num_workers,
-                iou_thr=cfg.exp.nms_iou_thr,
-            )
-
         # フレームベースのクロップ（訓練データ用）
         if cfg.exp.use_frame_dataset and not cfg.exp.skip_preprocess:
             preprocess_frames(

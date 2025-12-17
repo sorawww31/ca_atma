@@ -125,7 +125,7 @@ class PlayerEmbeddingModel(nn.Module):
             self.backbone = timm.create_model(
                 model_name,
                 pretrained=pretrained,
-                num_classes=num_classes,
+                num_classes=0,
                 img_size=img_size,
             )
         except (TypeError, Exception) as e:
@@ -134,7 +134,7 @@ class PlayerEmbeddingModel(nn.Module):
                 self.backbone = timm.create_model(
                     model_name,
                     pretrained=pretrained,
-                    num_classes=num_classes,
+                    num_classes = 0  ,
                 )
             else:
                 # その他の例外は再発生
@@ -192,7 +192,7 @@ class PlayerEmbeddingModel(nn.Module):
             features = self.backbone.forward_features(x) # (batch_size, channels, height, width)
             features = self.pooling(features)
         else:
-            features = self.backbone(x) # (batch_size, channels)
+            features = self.backbone.forward(x) # (batch_size, channels)
         embedding = self.embedding(features) # (batch_size, embedding_dim)
 
         if labels is not None:
@@ -286,7 +286,7 @@ def create_model(
             pretrained=pretrained,
             arcface_s=arcface_s,
             arcface_m=arcface_m,
-            gem_p=3.0,
+            gem_p=gem_p,
         )
     else:
         return PlayerClassifier(

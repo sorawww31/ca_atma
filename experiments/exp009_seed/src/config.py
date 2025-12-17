@@ -25,6 +25,7 @@ class ExpConfig:
     epochs: int = 40
     lr: float = 5e-4
     weight_decay: float = 1e-4
+    label_smoothing: float = 0.0
 
     mixup_alpha: float = 1.0
     cutmix_alpha: float = 1.0
@@ -93,7 +94,7 @@ class ExpConfig:
     )  # Multi-scaleの倍率リスト（例: [0.9, 1.0, 1.1]）
 
     # Validation multi-crop settings
-    use_multi_crop_val: bool = False  # マルチクロップ検証を使用するか
+    use_multi_crop_val: bool = True  # マルチクロップ検証を使用するか
     val_num_crops: int = 5  # 検証時の1人あたりクロップ数
     val_min_iou: float = 0.5  # クロップの最小IoU
     val_area_scale_range: tuple = field(
