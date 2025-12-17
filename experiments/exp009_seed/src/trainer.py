@@ -58,16 +58,27 @@ class Trainer:
             n_splits=self.cfg.exp.n_splits, shuffle=True, random_state=self.cfg.exp.seed
         )
 
+        # 各Foldのスコアを収集
+        fold_results = []
+
         for fold, (train_idx, val_idx) in enumerate(
             sgkf.split(train_df, train_df["label_id"], train_df["group"])
         ):
             if fold not in self.cfg.exp.folds:
                 continue
 
-            self._train_fold(train_df, train_idx, val_idx, fold)
+            fold_acc, fold_f1 = self._train_fold(train_df, train_idx, val_idx, fold)
+            fold_results.append({"fold": fold, "acc": fold_acc, "f1": fold_f1})
+            
+        self._output_train_summary(fold_results)
+
 
     def _train_fold(self, train_df, train_idx, val_idx, fold):
-        """単一foldの訓練"""
+        """単一foldの訓練
+
+        Returns:
+            tuple: (best_acc, best_f1) - このFoldのベストスコア
+        """
         train_data = train_df.iloc[train_idx]
         val_data = train_df.iloc[val_idx]
 
@@ -82,7 +93,7 @@ class Trainer:
         model_ema = self._create_ema(model)
 
         # 損失・オプティマイザ
-        criterion = nn.CrossEntropyLoss()
+        criterion = nn.CrossEntropyLoss(label_smoothing=self.cfg.exp.label_smoothing)
         mixup_fn = self._create_mixup()
         optimizer, scheduler = get_optimizer(
             model,
@@ -142,6 +153,8 @@ class Trainer:
         self.logger.info(
             f"[Fold {fold + 1}] Training completed. Best accuracy: {best_acc:.4f}, Best F1: {best_f1:.4f}"
         )
+
+        return best_acc, best_f1
 
     def _log_fold_info(self, train_data, val_data, fold):
         """Fold情報をログ"""
@@ -420,6 +433,29 @@ class Trainer:
         similarities = F.linear(all_embeddings, prototypes_norm)
 
         return {"similarities": similarities.numpy(), "labels": all_labels.numpy()}
+
+    def _output_train_summary(self, fold_results):
+        """訓練要約出力"""
+        # 全Fold終了後に平均スコアを計算
+        if len(fold_results) > 1:
+            avg_acc = sum(r["acc"] for r in fold_results) / len(fold_results)
+            avg_f1 = sum(r["f1"] for r in fold_results) / len(fold_results)
+
+            self.logger.info("=" * 100)
+            self.logger.info("Cross-Validation Results Summary")
+            self.logger.info("=" * 100)
+            for r in fold_results:
+                self.logger.info(
+                    f"  Fold {r['fold'] + 1}: Acc={r['acc']:.4f}, F1={r['f1']:.4f}"
+                )
+            self.logger.info("-" * 100)
+            self.logger.info(f"  Average: Acc={avg_acc:.4f}, F1={avg_f1:.4f}")
+            self.logger.info("=" * 100)
+
+            # wandbに平均スコアを記録
+            wandb.log({"cv_avg_acc": avg_acc, "cv_avg_f1": avg_f1})
+            wandb.summary["cv_avg_acc"] = avg_acc
+            wandb.summary["cv_avg_f1"] = avg_f1
 
 
 def train_main(cfg, logger):
