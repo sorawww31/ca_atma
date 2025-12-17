@@ -80,7 +80,7 @@ def debug_cfg(cfg):
         cfg.exp.model_name = "resnet18"
         cfg.exp.batch_size = 16
         cfg.exp.mix_prob = 0
-        cfg.exp.folds = [0]
+        cfg.exp.folds = [0, 1]
         cfg.exp.use_wandb = False
     return cfg
 
@@ -139,9 +139,16 @@ def main(
                 seed=cfg.exp.seed,
             )
 
-        train_main(cfg, LOGGER)
+        # 擬似ラベルモードか通常モードか
+        if cfg.exp.use_pseudo_label:
+            from src.trainer import pseudo_label_train_main
+            LOGGER.info("Starting pseudo-label training (includes iteration 0: normal training)...")
+            pseudo_label_train_main(cfg, LOGGER)
+        else:
+            train_main(cfg, LOGGER)
     else:
         LOGGER.info("Only predict mode is enabled")
+
     inference_main(cfg, LOGGER)
 
 

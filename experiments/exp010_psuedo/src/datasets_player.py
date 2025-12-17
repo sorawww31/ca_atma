@@ -252,3 +252,73 @@ def create_dataloader(
         worker_init_fn=worker_init_fn if num_workers > 0 else None,
         generator=generator,
     )
+
+
+class PseudoLabelDataset(Dataset):
+    """擬似ラベル付きテストデータ用データセット
+    
+    テスト画像から選手をクロップし、擬似ラベルを付与して返す。
+    """
+
+    def __init__(
+        self,
+        pseudo_df: pd.DataFrame,  # label_id付き（擬似ラベル）
+        image_dir: Path,          # テスト画像ディレクトリ
+        transform,
+    ):
+        self.df = pseudo_df.reset_index(drop=True)
+        self.image_dir = Path(image_dir)
+        self.transform = transform
+
+    def __len__(self) -> int:
+        return len(self.df)
+
+    def __getitem__(self, idx: int) -> dict:
+        row = self.df.iloc[idx]
+        
+        # テスト画像パス（image_pathカラムを使用）
+        img_path = get_image_path_from_rel(row, self.image_dir)
+        img = load_image(img_path, None)
+
+        if self.transform:
+            transformed = self.transform(image=img)
+            img = transformed["image"]
+
+        return {
+            "image": img,
+            "label": torch.tensor(row["label_id"], dtype=torch.long),
+        }
+
+
+def create_pseudo_label_dataloader(
+    pseudo_df: pd.DataFrame,
+    image_dir: Path,
+    img_size: int,
+    batch_size: int,
+    num_workers: int,
+    seed: int = 42,
+) -> torch.utils.data.DataLoader:
+    """擬似ラベル付きテストデータ用データローダーを作成"""
+    transform = get_train_transform(img_size, seed=seed)
+
+    dataset = PseudoLabelDataset(
+        pseudo_df=pseudo_df,
+        image_dir=image_dir,
+        transform=transform,
+    )
+
+    generator = torch.Generator()
+    generator.manual_seed(seed)
+
+    return torch.utils.data.DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=num_workers,
+        pin_memory=True,
+        drop_last=True,
+        persistent_workers=False,
+        prefetch_factor=2 if num_workers > 0 else None,
+        worker_init_fn=worker_init_fn if num_workers > 0 else None,
+        generator=generator,
+    )
