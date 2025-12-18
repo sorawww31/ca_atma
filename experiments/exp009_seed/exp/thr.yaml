@@ -1,0 +1,15 @@
+defaults:  
+  - default@_here_ # defaultの値を設定してから上書きする
+
+model_name: tf_efficientnetv2_b3.in21k_ft_in1k
+
+use_multi_crop_val: true
+
+batch_size: 128
+cutmix_alpha: 1.0
+switch_prob: 1.0
+mix_prob: 0.1
+
+only_predict: true
+per_class_thresholds: [0.8, 0.60606061, 0.46464646, 0.65656566, 0.5959596, 0.53535354, 0.58585859, 0.70707071, 0.8, 0.54545455, 0.66666667]
+gem_p: 3.0

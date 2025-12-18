@@ -1,0 +1,12 @@
+defaults:  
+  - default@_here_ # defaultの値を設定してから上書きする
+
+model_name: tf_efficientnetv2_b3.in21k_ft_in1k
+
+epochs: 50
+use_multi_crop_val: true
+
+# Pseudo-labeling test
+use_pseudo_label: true
+pseudo_label_iterations: 1
+pseudo_label_threshold: 0.95
