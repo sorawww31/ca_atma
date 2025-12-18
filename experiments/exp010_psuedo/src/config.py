@@ -81,14 +81,6 @@ class ExpConfig:
     )
     spatial_distance_threshold: float = 200.0  # 同一ID bbox間の最大許容距離（ピクセル）
     use_spatial_validation: bool = True  # 空間整合性検証を使用するか
-    
-    # Play consistency settings
-    use_play_consistency: bool = True  # Play単位の選手整合性を強制するか
-    max_players_per_play: int = 10  # 1Play内の最大選手数
-    
-    # Temporal continuity settings
-    use_temporal_continuity: bool = True  # 時間的連続性を強制するか（超移動禁止）
-    max_movement_per_frame: float = 700  # 1フレームあたりの最大許容移動距離（ピクセル）
 
     unknown_label: int = -1  # 未知選手のラベル
     threshold_search_steps: int = 100  # 閾値探索のグリッド数

@@ -68,8 +68,8 @@ def apply_class_thresholds(
 ) -> np.ndarray:
     """クラス別閾値を適用して予測ラベルを生成する。
 
-    各サンプルについて、閾値を超えたクラスの中から最も類似度の高いものを選択。
-    どのクラスも閾値を超えない場合は-1（未知）を割り当てる。
+    各サンプルについて、最も類似度の高いクラスを予測候補とし、
+    そのクラスの類似度がクラス固有の閾値未満なら-1（未知）を割り当てる。
 
     Args:
         similarities: [N, num_classes] 各サンプルの各クラスへの類似度
@@ -79,19 +79,17 @@ def apply_class_thresholds(
     Returns:
         [N] 予測ラベル
     """
-    n_samples = len(similarities)
-    predictions = np.full(n_samples, unknown_label)
-    
-    # 各クラスが閾値を超えているかどうか
-    valid_mask = similarities >= thresholds  # [N, num_classes]
-    
-    for i in range(n_samples):
-        valid_classes = np.where(valid_mask[i])[0]
-        if len(valid_classes) > 0:
-            # 閾値を超えたクラスの中で最大類似度のものを選択
-            best_class = valid_classes[np.argmax(similarities[i, valid_classes])]
-            predictions[i] = best_class
-    
+    # 最も類似度の高いクラスとその類似度を取得
+    max_sims = similarities.max(axis=1)
+    max_indices = similarities.argmax(axis=1)
+
+    # 予測クラスの閾値を取得
+    pred_thresholds = thresholds[max_indices]
+
+    # 閾値未満なら-1を割り当て
+    predictions = max_indices.copy()
+    predictions[max_sims < pred_thresholds] = unknown_label
+
     return predictions
 
 
@@ -167,193 +165,6 @@ def validate_spatial_consistency(
     return result
 
 
-def enforce_play_consistency(
-    predictions: np.ndarray,
-    similarities: np.ndarray,
-    play_ids: np.ndarray,
-    max_players_per_play: int = 10,
-    unknown_label: int = -1,
-    logger=None,
-) -> np.ndarray:
-    """Play単位でラベル整合性を強制する。
-
-    同一Play内では同じ選手セットがコート上にいるという仮定のもと、
-    Play全体で高確信のラベルセットを決定し、各予測をそのセット内に制限する。
-
-    Args:
-        predictions: [N] 予測ラベル（初期予測）
-        similarities: [N, num_classes] 各サンプルの各クラスへの類似度
-        play_ids: [N] 各サンプルのPlay ID（例: "Q001_000"）
-        max_players_per_play: Play内の最大選手数
-        unknown_label: 未知選手のラベル
-        logger: ロガー
-
-    Returns:
-        [N] 修正後の予測ラベル
-    """
-    result = predictions.copy()
-    unique_plays = np.unique(play_ids)
-    
-    for play_id in unique_plays:
-        play_mask = play_ids == play_id
-        play_indices = np.where(play_mask)[0]
-        play_sims = similarities[play_mask]  # [N_play, num_classes]
-        
-        if len(play_indices) == 0:
-            continue
-        
-        # 各ラベルのPlay全体での確信度（最大類似度を使用）
-        label_confidence = play_sims.max(axis=0)  # [num_classes]
-        
-        # 高確信のラベルセット（top-k）
-        top_labels = np.argsort(label_confidence)[-max_players_per_play:]
-        top_labels_set = set(top_labels)
-        
-        # 各サンプルを再予測: top_labels内で最大類似度のものを選択
-        modified_count = 0
-        for idx in play_indices:
-            current_pred = result[idx]
-            
-            # 現在の予測がtop_labels内にない場合、再予測
-            if current_pred not in top_labels_set and current_pred != unknown_label:
-                # top_labels内で最大類似度のものを選択
-                best_label = top_labels[np.argmax(similarities[idx, top_labels])]
-                result[idx] = best_label
-                modified_count += 1
-        
-        if logger and modified_count > 0:
-            logger.debug(
-                f"[Play {play_id}] Modified {modified_count} predictions for consistency"
-            )
-    
-    return result
-
-
-def enforce_temporal_continuity(
-    predictions: np.ndarray,
-    similarities: np.ndarray,
-    bbox_df: pd.DataFrame,
-    max_movement_per_frame: float = 150.0,
-    unknown_label: int = -1,
-    logger=None,
-) -> np.ndarray:
-    """時間的連続性を強制する（超移動禁止）。
-
-    連続フレーム間で同じラベルが割り当てられた場合、
-    bbox間の移動距離が閾値を超えていれば低確信度の方を修正する。
-
-    Args:
-        predictions: [N] 予測ラベル
-        similarities: [N, num_classes] 各サンプルの各クラスへの類似度
-        bbox_df: x, y, w, h, frame, play_id列を含むDataFrame
-        max_movement_per_frame: 1フレームあたりの最大許容移動距離（ピクセル）
-        unknown_label: 未知選手のラベル
-        logger: ロガー
-
-    Returns:
-        [N] 修正後の予測ラベル
-    """
-    bbox_df = bbox_df.reset_index(drop=True)
-    result = predictions.copy()
-    
-    if "frame" not in bbox_df.columns:
-        return result
-    
-    # play_id列がなければquarterを使用
-    play_col = "play_id" if "play_id" in bbox_df.columns else "quarter"
-    if play_col not in bbox_df.columns:
-        return result
-    
-    # 重心座標を計算
-    centroids_x = bbox_df["x"].values + bbox_df["w"].values / 2
-    centroids_y = bbox_df["y"].values + bbox_df["h"].values / 2
-    
-    modified_count = 0
-    
-    # Play単位で処理
-    for play_id in bbox_df[play_col].unique():
-        play_mask = bbox_df[play_col].values == play_id
-        play_indices = np.where(play_mask)[0]
-        
-        if len(play_indices) == 0:
-            continue
-        
-        # フレーム順にソート
-        play_frames = bbox_df.loc[play_indices, "frame"].values
-        sorted_frame_order = np.argsort(play_frames)
-        sorted_indices = play_indices[sorted_frame_order]
-        sorted_frames = play_frames[sorted_frame_order]
-        
-        # 連続フレームを取得
-        unique_frames = np.unique(sorted_frames)
-        
-        for i in range(len(unique_frames) - 1):
-            curr_frame = unique_frames[i]
-            next_frame = unique_frames[i + 1]
-            
-            # フレーム間隔が大きすぎる場合はスキップ（連続性がない）
-            if next_frame - curr_frame > 5:
-                continue
-            
-            curr_mask = sorted_frames == curr_frame
-            next_mask = sorted_frames == next_frame
-            
-            curr_indices = sorted_indices[curr_mask]
-            next_indices = sorted_indices[next_mask]
-            
-            # 同じラベルのペアを探す
-            for curr_idx in curr_indices:
-                curr_label = result[curr_idx]
-                if curr_label == unknown_label:
-                    continue
-                
-                for next_idx in next_indices:
-                    next_label = result[next_idx]
-                    if next_label != curr_label:
-                        continue
-                    
-                    # 同じラベルのペア発見 - 距離を計算
-                    dist = np.sqrt(
-                        (centroids_x[curr_idx] - centroids_x[next_idx]) ** 2 +
-                        (centroids_y[curr_idx] - centroids_y[next_idx]) ** 2
-                    )
-                    
-                    # フレーム間隔を考慮した閾値
-                    frame_diff = next_frame - curr_frame
-                    threshold = max_movement_per_frame * frame_diff
-                    
-                    if dist > threshold:
-                        # 距離が閾値を超える - 低確信度の方を修正
-                        curr_sim = similarities[curr_idx, curr_label]
-                        next_sim = similarities[next_idx, next_label]
-                        
-                        if curr_sim < next_sim:
-                            # 現在フレームの方が低確信度 - 次に良いラベルを探す
-                            other_labels = [l for l in range(similarities.shape[1]) 
-                                          if l != curr_label]
-                            if other_labels:
-                                new_label = other_labels[
-                                    np.argmax(similarities[curr_idx, other_labels])
-                                ]
-                                result[curr_idx] = new_label
-                                modified_count += 1
-                        else:
-                            # 次フレームの方が低確信度
-                            other_labels = [l for l in range(similarities.shape[1]) 
-                                          if l != next_label]
-                            if other_labels:
-                                new_label = other_labels[
-                                    np.argmax(similarities[next_idx, other_labels])
-                                ]
-                                result[next_idx] = new_label
-                                modified_count += 1
-    
-    if logger and modified_count > 0:
-        logger.info(f"Temporal continuity: modified {modified_count} predictions")
-    
-    return result
-
-
 def run_postprocess_pipeline(
     similarities: np.ndarray,
     bbox_df: pd.DataFrame,
@@ -362,10 +173,6 @@ def run_postprocess_pipeline(
     per_class_thresholds: np.ndarray = None,
     use_spatial_validation: bool = True,
     spatial_distance_threshold: float = 100.0,
-    use_play_consistency: bool = False,
-    max_players_per_play: int = 10,
-    use_temporal_continuity: bool = False,
-    max_movement_per_frame: float = 150.0,
     threshold_search_steps: int = 20,
     unknown_label: int = -1,
     logger=None,
@@ -374,16 +181,12 @@ def run_postprocess_pipeline(
 
     Args:
         similarities: [N, num_classes] テストデータの類似度
-        bbox_df: テストデータのbbox情報（x, y, w, h, frame, quarter/play_id）
+        bbox_df: テストデータのbbox情報（x, y, w, h, frame）
         oof_similarities: [N_oof, num_classes] OOF類似度（閾値最適化用）
         oof_labels: [N_oof] OOF正解ラベル
         per_class_thresholds: [num_classes] 事前定義のクラス別閾値（Noneの場合はOOFから計算）
         use_spatial_validation: 空間整合性検証を使用するか
         spatial_distance_threshold: 空間整合性の距離閾値
-        use_play_consistency: Play単位の選手整合性を強制するか
-        max_players_per_play: Play内の最大選手数
-        use_temporal_continuity: 時間的連続性を強制するか
-        max_movement_per_frame: 1フレームあたりの最大許容移動距離
         threshold_search_steps: 閾値探索のグリッド数
         unknown_label: 未知選手のラベル
         logger: ロガー
@@ -416,38 +219,11 @@ def run_postprocess_pipeline(
     # クラス別閾値を適用
     predictions = apply_class_thresholds(similarities, thresholds, unknown_label)
 
-    unknown_count_initial = (predictions == unknown_label).sum()
+    unknown_count_before_spatial = (predictions == unknown_label).sum()
     if logger:
-        logger.info(f"Unknown predictions after threshold: {unknown_count_initial}")
+        logger.info(f"Unknown predictions after threshold: {unknown_count_before_spatial}")
 
-    # Play単位の選手整合性
-    if use_play_consistency:
-        play_col = "play_id" if "play_id" in bbox_df.columns else "quarter"
-        if play_col in bbox_df.columns:
-            play_ids = bbox_df[play_col].values
-            predictions = enforce_play_consistency(
-                predictions,
-                similarities,
-                play_ids,
-                max_players_per_play=max_players_per_play,
-                unknown_label=unknown_label,
-                logger=logger,
-            )
-            if logger:
-                logger.info(f"Applied play consistency enforcement")
-
-    # 時間的連続性（超移動禁止）
-    if use_temporal_continuity:
-        predictions = enforce_temporal_continuity(
-            predictions,
-            similarities,
-            bbox_df,
-            max_movement_per_frame=max_movement_per_frame,
-            unknown_label=unknown_label,
-            logger=logger,
-        )
-
-    # 空間整合性検証（同一フレーム内）
+    # 空間整合性検証
     if use_spatial_validation:
         predictions = validate_spatial_consistency(
             predictions,
