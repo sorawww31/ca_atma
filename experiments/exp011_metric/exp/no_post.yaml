@@ -1,0 +1,11 @@
+defaults:  
+  - default@_here_ # defaultの値を設定してから上書きする
+
+# 少し軽量なモデル
+model_name: tf_efficientnetv2_b3.in21k_ft_in1k
+
+use_multi_crop_val: true
+use_postprocess: false
+similarity_threshold: 0.0
+per_class_thresholds: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+folds: [5 , 6]

@@ -236,7 +236,6 @@ class Trainer:
         from sklearn.metrics import f1_score as sklearn_f1_score
         from src.postprocess import (
             apply_class_thresholds,
-            find_optimal_thresholds_per_class,
             validate_spatial_consistency,
         )
 
@@ -272,19 +271,21 @@ class Trainer:
 
         # Step 1: 見たサンプル（訓練ラベルのサンプル）のみで閾値を最適化
         seen_sample_mask = np.array([l in train_labels for l in labels])
-        seen_similarities = similarities[seen_sample_mask]
-        seen_labels_array = labels[seen_sample_mask]
+        # seen_similarities = similarities[seen_sample_mask]
+        # seen_labels_array = labels[seen_sample_mask]
 
-        thresholds = find_optimal_thresholds_per_class(
-            seen_similarities,
-            seen_labels_array,
-            self.cfg.exp.num_classes,
-            steps=self.cfg.exp.threshold_search_steps,
-        )
+        # thresholds = find_optimal_thresholds_per_class(
+        #     seen_similarities,
+        #     seen_labels_array,
+        #     self.cfg.exp.num_classes,
+        #     steps=self.cfg.exp.threshold_search_steps,
+        # )
+        thresholds = self.cfg.exp.per_class_thresholds
 
-        # 未見クラスの閾値を1.0に設定（常に-1になる）
-        for ul in unseen_labels:
-            thresholds[ul] = 1.0
+        # 未見クラスの閾値を1.0に設定（常に-1になる）]
+        if unseen_labels:
+            for ul in unseen_labels:
+                thresholds[ul] = 1.0
 
         self.logger.info(f"Optimized thresholds: {thresholds}")
 

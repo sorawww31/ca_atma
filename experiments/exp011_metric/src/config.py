@@ -81,9 +81,11 @@ class ExpConfig:
     )
     spatial_distance_threshold: float = 200.0  # 同一ID bbox間の最大許容距離（ピクセル）
     use_spatial_validation: bool = True  # 空間整合性検証を使用するか
+    use_spatial_second_best: bool = True  # 空間矛盾時に2番目のクラスを採用するか（Falseで-1に変更）
 
     unknown_label: int = -1  # 未知選手のラベル
-    threshold_search_steps: int = 100  # 閾値探索のグリッド数
+    threshold_search_steps: int = 200  # 閾値探索のグリッド数
+    threshold_decay: float = 1.0  # 閾値緩和係数（1.0=そのまま、0.9=10%緩和）推奨: 0.85-0.95
     gem_p: Optional[float] = 3.0  # GeM poolingのp値
 
     # TTA (Test Time Augmentation) settings
