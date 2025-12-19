@@ -1,0 +1,9 @@
+defaults:  
+  - default@_here_ # defaultの値を設定してから上書きする
+
+# 少し軽量なモデル
+model_name: tf_efficientnetv2_b3.in21k_ft_in1k
+
+use_multi_crop_val: true
+
+folds: [5 , 6]

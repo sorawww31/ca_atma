@@ -113,11 +113,13 @@ def validate_spatial_consistency(
     bbox_df: pd.DataFrame,
     distance_threshold: float = 100.0,
     unknown_label: int = -1,
+    use_second_best: bool = False,
+    thresholds: np.ndarray = None,
 ) -> np.ndarray:
     """同一フレーム内の空間整合性を検証し、異常予測を修正する。
 
     同一フレーム内で同じIDが割り振られたbboxの重心間距離が
-    閾値を超える場合、低信頼度の予測を-1に変更する。
+    閾値を超える場合、低信頼度の予測を修正する。
 
     Args:
         predictions: [N] 予測ラベル
@@ -125,6 +127,9 @@ def validate_spatial_consistency(
         bbox_df: x, y, w, h, frame列を含むDataFrame
         distance_threshold: 同一ID bbox間の最大許容距離（ピクセル）
         unknown_label: 未知選手に割り当てるラベル
+        use_second_best: Trueの場合、矛盾検出時に2番目に類似度の高いクラスを
+                        採用する（閾値を超えていれば）。Falseの場合は-1に変更。
+        thresholds: [num_classes] 各クラスの閾値（use_second_best=True時に使用）
 
     Returns:
         [N] 修正後の予測ラベル
@@ -170,11 +175,35 @@ def validate_spatial_consistency(
                     dist = np.sqrt((cx[i] - cx[j]) ** 2 + (cy[i] - cy[j]) ** 2)
                     max_distance = max(max_distance, dist)
 
-            # 距離が閾値を超える場合、最も低い類似度のものを-1に
+            # 距離が閾値を超える場合、最も低い類似度のものを修正
             if max_distance > distance_threshold:
                 sims = similarities[same_label_indices, label_id]
-                min_sim_idx = same_label_indices[np.argmin(sims)]
-                result[min_sim_idx] = unknown_label
+                min_sim_local_idx = np.argmin(sims)
+                min_sim_idx = same_label_indices[min_sim_local_idx]
+                
+                if use_second_best:
+                    # 現在のクラス（1位）を除外した類似度を取得
+                    sample_sims = similarities[min_sim_idx].copy()
+                    sample_sims[label_id] = -1.0  # 現在のクラスを除外
+                    
+                    # 閾値を超えるクラスを探す
+                    if thresholds is not None:
+                        # 各クラスで閾値を超えているかチェック
+                        above_threshold_mask = sample_sims >= thresholds
+                    else:
+                        # デフォルト閾値0.5を使用
+                        above_threshold_mask = sample_sims >= 0.5
+                    
+                    if above_threshold_mask.any():
+                        # 閾値を超えるクラスの中で最も類似度が高いものを選択
+                        masked_sims = np.where(above_threshold_mask, sample_sims, -1.0)
+                        best_alternative_class = np.argmax(masked_sims)
+                        result[min_sim_idx] = best_alternative_class
+                    else:
+                        # 閾値を超えるクラスがない場合は-1
+                        result[min_sim_idx] = unknown_label
+                else:
+                    result[min_sim_idx] = unknown_label
 
     return result
 
@@ -323,6 +352,9 @@ def run_postprocess_pipeline(
     use_iou_validation: bool = True,
     iou_threshold: float = 0.5,
     threshold_search_steps: int = 20,
+    use_spatial_second_best: bool = False,
+    threshold_search_steps: int = 50,
+    threshold_decay: float = 1.0,
     unknown_label: int = -1,
     logger=None,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -341,6 +373,11 @@ def run_postprocess_pipeline(
         use_iou_validation: IoU整合性検証を使用するか
         iou_threshold: IoU検証の閾値（これ未満なら-1にする）
         threshold_search_steps: 閾値探索のグリッド数
+        use_spatial_second_best: 空間整合性検証で矛盾検出時に2番目に類似度の高い
+                                クラスを採用するか（Falseの場合は-1に変更）
+        threshold_search_steps: 閾値探索のグリッド数（デフォルト: 50 = 0.02刻み）
+        threshold_decay: 閾値緩和係数（1.0=そのまま、0.9=10%緩和）。
+                        Validationデータで最適化された閾値が厳しすぎる場合に使用。
         unknown_label: 未知選手のラベル
         logger: ロガー
 
@@ -366,6 +403,14 @@ def run_postprocess_pipeline(
             logger.info(f"Optimized thresholds per class: {thresholds}")
             if fixed_thresholds:
                 logger.info(f"  (fixed labels: {fixed_thresholds})")
+            logger.info(f"  Mean threshold: {thresholds.mean():.4f}, Std: {thresholds.std():.4f}")
+        
+        # 閾値緩和係数を適用
+        if threshold_decay < 1.0:
+            original_mean = thresholds.mean()
+            thresholds = thresholds * threshold_decay
+            if logger:
+                logger.info(f"Applied threshold_decay={threshold_decay}: mean {original_mean:.4f} -> {thresholds.mean():.4f}")
     else:
         # デフォルト: 全クラス同じ閾値（ただし固定閾値は適用）
         thresholds = np.full(num_classes, 0.5)
@@ -387,16 +432,26 @@ def run_postprocess_pipeline(
 
     # 空間整合性検証（距離ベース）
     if use_spatial_validation:
+        predictions_before = predictions.copy()
         predictions = validate_spatial_consistency(
             predictions,
             similarities,
             bbox_df,
             distance_threshold=spatial_distance_threshold,
             unknown_label=unknown_label,
+            use_second_best=use_spatial_second_best,
+            thresholds=thresholds,
         )
         unknown_count_after_spatial = (predictions == unknown_label).sum()
+        # 変更された予測の数を計算
+        changed_count = (predictions != predictions_before).sum()
+        second_best_applied = changed_count - (unknown_count_after_spatial - unknown_count_before_spatial)
         if logger:
             logger.info(f"Unknown predictions after spatial validation: {unknown_count_after_spatial}")
+            logger.info(f"  Spatial validation changed {changed_count} predictions")
+            if use_spatial_second_best:
+                logger.info(f"  Second-best class applied: {second_best_applied}")
+
 
     # IoU整合性検証
     if use_iou_validation:
