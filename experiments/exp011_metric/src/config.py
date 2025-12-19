@@ -6,7 +6,7 @@ from typing import Optional
 from dotenv import load_dotenv
 
 load_dotenv()
-
+N = 1_000_000
 
 @dataclass
 class ExpConfig:
@@ -59,7 +59,7 @@ class ExpConfig:
 
     min_visibility: float = 0.1  # bboxの最小可視率（これ以下は無視）
     min_main_visibility: float = 0.5  # 少なくとも1つのbboxがこの可視率以上である必要
-    max_retry: int = 100  # 人が写っていない場合の再クロップ最大試行回数
+    max_retry: int = N  # 人が写っていない場合の再クロップ最大試行回数
 
     # ArcFace settings
     use_arcface: bool = True  # ArcFaceを使用するか
@@ -79,11 +79,16 @@ class ExpConfig:
     per_class_thresholds: Optional[list] = (
         None  # クラス別閾値（Noneの場合はOOFから自動探索）
     )
+    fixed_thresholds: Optional[dict] = field(
+        default_factory=lambda: {}
+    )  # 固定閾値辞書 例: {0: 1.0, 8: 1.0}（指定クラスは固定、他は探索）
     spatial_distance_threshold: float = 200.0  # 同一ID bbox間の最大許容距離（ピクセル）
     use_spatial_validation: bool = True  # 空間整合性検証を使用するか
+    use_iou_validation: bool = True  # IoU整合性検証を使用するか
+    iou_threshold: float = 0.5  # IoU検証の閾値（これ未満なら-1にする）
 
     unknown_label: int = -1  # 未知選手のラベル
-    threshold_search_steps: int = 100  # 閾値探索のグリッド数
+    threshold_search_steps: int = 10000  # 閾値探索のグリッド数
     gem_p: Optional[float] = 3.0  # GeM poolingのp値
 
     # TTA (Test Time Augmentation) settings

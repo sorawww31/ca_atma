@@ -15,6 +15,7 @@ def find_optimal_thresholds_per_class(
     labels: np.ndarray,
     num_classes: int,
     steps: int = 20,
+    fixed_thresholds: dict[int, float] = None,
 ) -> np.ndarray:
     """OOF類似度と正解ラベルからクラス別最適閾値を探索する。
 
@@ -23,19 +24,32 @@ def find_optimal_thresholds_per_class(
     閾値未満なら他クラスと予測する形でF1スコアを計算し、
     F1が最大となる閾値を選択する。
 
+    fixed_thresholdsで指定されたクラスは探索をスキップし、
+    指定された固定値を使用する。
+
     Args:
         similarities: [N, num_classes] 各サンプルの各クラスへの類似度
         labels: [N] 正解ラベル
         num_classes: クラス数
         steps: 閾値探索のグリッド数
+        fixed_thresholds: {label_id: threshold} 形式の固定閾値辞書
+                          例: {0: 1.0, 8: 1.0} → ラベル0と8は閾値1.0で固定
 
     Returns:
         [num_classes] 各クラスの最適閾値
     """
+    if fixed_thresholds is None:
+        fixed_thresholds = {}
+
     thresholds = np.linspace(0.0, 1.0, steps)
     optimal_thresholds = np.full(num_classes, 0.5)  # デフォルト値
 
     for class_idx in range(num_classes):
+        # 固定閾値が指定されている場合はスキップ
+        if class_idx in fixed_thresholds:
+            optimal_thresholds[class_idx] = fixed_thresholds[class_idx]
+            continue
+
         best_f1 = 0.0
         best_thresh = 0.5
 
@@ -165,14 +179,149 @@ def validate_spatial_consistency(
     return result
 
 
+def compute_iou(box1: tuple, box2: tuple) -> float:
+    """2つのbboxのIoUを計算する。
+
+    Args:
+        box1: (x, y, w, h) 形式のbbox
+        box2: (x, y, w, h) 形式のbbox
+
+    Returns:
+        IoU値 (0.0 ~ 1.0)
+    """
+    x1, y1, w1, h1 = box1
+    x2, y2, w2, h2 = box2
+
+    # 左上・右下座標に変換
+    x1_min, y1_min = x1, y1
+    x1_max, y1_max = x1 + w1, y1 + h1
+    x2_min, y2_min = x2, y2
+    x2_max, y2_max = x2 + w2, y2 + h2
+
+    # 交差領域
+    inter_x_min = max(x1_min, x2_min)
+    inter_y_min = max(y1_min, y2_min)
+    inter_x_max = min(x1_max, x2_max)
+    inter_y_max = min(y1_max, y2_max)
+
+    inter_w = max(0, inter_x_max - inter_x_min)
+    inter_h = max(0, inter_y_max - inter_y_min)
+    inter_area = inter_w * inter_h
+
+    # 各bboxの面積
+    area1 = w1 * h1
+    area2 = w2 * h2
+
+    # IoU計算
+    union_area = area1 + area2 - inter_area
+    if union_area == 0:
+        return 0.0
+
+    return inter_area / union_area
+
+
+def validate_iou_consistency(
+    predictions: np.ndarray,
+    similarities: np.ndarray,
+    bbox_df: pd.DataFrame,
+    iou_threshold: float = 0.5,
+    unknown_label: int = -1,
+) -> np.ndarray:
+    """IoU整合性を検証し、重複予測を修正する。
+
+    同一フレーム内で同じIDが割り振られたbboxについて、
+    最も確信度の高いbboxを基準とし、他のbboxとのIoUを計算。
+    IoUが閾値未満の場合、その（低確信度側の）bboxを-1に変更する。
+
+    Args:
+        predictions: [N] 予測ラベル
+        similarities: [N, num_classes] 各サンプルの各クラスへの類似度
+        bbox_df: x, y, w, h, frame列を含むDataFrame
+        iou_threshold: 同一ID判定のIoU閾値（これ未満なら別物と判定し-1にする）
+        unknown_label: 未知選手に割り当てるラベル
+
+    Returns:
+        [N] 修正後の予測ラベル
+    """
+    # bbox_dfのインデックスをリセットして連番にする
+    bbox_df = bbox_df.reset_index(drop=True)
+    result = predictions.copy()
+
+    # frame列が存在しない場合は何もしない
+    if "frame" not in bbox_df.columns:
+        return result
+
+    # bbox座標を取得
+    boxes_x = bbox_df["x"].values
+    boxes_y = bbox_df["y"].values
+    boxes_w = bbox_df["w"].values
+    boxes_h = bbox_df["h"].values
+
+    # フレームごとに処理
+    for frame_id in bbox_df["frame"].unique():
+        frame_mask = bbox_df["frame"].values == frame_id
+        frame_indices = np.where(frame_mask)[0]
+        frame_preds = result[frame_indices]  # 現在の予測（距離検証後）
+
+        # 同じIDを持つbboxのグループを確認
+        unique_labels = np.unique(frame_preds)
+        for label_id in unique_labels:
+            if label_id == unknown_label:
+                continue
+
+            same_label_mask = frame_preds == label_id
+            same_label_indices = frame_indices[same_label_mask]
+
+            if len(same_label_indices) < 2:
+                continue
+
+            # このラベルに対する確信度（類似度）を取得
+            sims = similarities[same_label_indices, label_id]
+
+            # 最も確信度が高いbboxのインデックス
+            best_idx_in_group = np.argmax(sims)
+            best_global_idx = same_label_indices[best_idx_in_group]
+
+            # 最高確信度のbboxの座標
+            best_box = (
+                boxes_x[best_global_idx],
+                boxes_y[best_global_idx],
+                boxes_w[best_global_idx],
+                boxes_h[best_global_idx],
+            )
+
+            # 他のbboxとのIoUを計算
+            for i, global_idx in enumerate(same_label_indices):
+                if i == best_idx_in_group:
+                    continue  # 最高確信度のbboxはスキップ
+
+                other_box = (
+                    boxes_x[global_idx],
+                    boxes_y[global_idx],
+                    boxes_w[global_idx],
+                    boxes_h[global_idx],
+                )
+
+                iou = compute_iou(best_box, other_box)
+
+                # IoUが閾値未満なら-1に変更
+                if iou < iou_threshold:
+                    result[global_idx] = unknown_label
+
+    return result
+
+
 def run_postprocess_pipeline(
     similarities: np.ndarray,
     bbox_df: pd.DataFrame,
     oof_similarities: np.ndarray = None,
     oof_labels: np.ndarray = None,
     per_class_thresholds: np.ndarray = None,
+    fixed_thresholds: dict[int, float] = None,
     use_spatial_validation: bool = True,
     spatial_distance_threshold: float = 100.0,
+    use_iou_validation: bool = True,
+    iou_threshold: float = 0.5,
     threshold_search_steps: int = 20,
     unknown_label: int = -1,
     logger=None,
@@ -185,8 +334,12 @@ def run_postprocess_pipeline(
         oof_similarities: [N_oof, num_classes] OOF類似度（閾値最適化用）
         oof_labels: [N_oof] OOF正解ラベル
         per_class_thresholds: [num_classes] 事前定義のクラス別閾値（Noneの場合はOOFから計算）
+        fixed_thresholds: {label_id: threshold} 固定閾値辞書（一部クラスのみ固定、他は探索）
+                          例: {0: 1.0, 8: 1.0}
         use_spatial_validation: 空間整合性検証を使用するか
         spatial_distance_threshold: 空間整合性の距離閾値
+        use_iou_validation: IoU整合性検証を使用するか
+        iou_threshold: IoU検証の閾値（これ未満なら-1にする）
         threshold_search_steps: 閾値探索のグリッド数
         unknown_label: 未知選手のラベル
         logger: ロガー
@@ -207,14 +360,23 @@ def run_postprocess_pipeline(
             oof_labels,
             num_classes,
             steps=threshold_search_steps,
+            fixed_thresholds=fixed_thresholds,
         )
         if logger:
             logger.info(f"Optimized thresholds per class: {thresholds}")
+            if fixed_thresholds:
+                logger.info(f"  (fixed labels: {fixed_thresholds})")
     else:
-        # デフォルト: 全クラス同じ閾値
+        # デフォルト: 全クラス同じ閾値（ただし固定閾値は適用）
         thresholds = np.full(num_classes, 0.5)
+        if fixed_thresholds:
+            for label_id, thresh in fixed_thresholds.items():
+                if 0 <= label_id < num_classes:
+                    thresholds[label_id] = thresh
         if logger:
             logger.info(f"Using default threshold 0.5 for all classes")
+            if fixed_thresholds:
+                logger.info(f"  (fixed labels: {fixed_thresholds})")
 
     # クラス別閾値を適用
     predictions = apply_class_thresholds(similarities, thresholds, unknown_label)
@@ -223,7 +385,7 @@ def run_postprocess_pipeline(
     if logger:
         logger.info(f"Unknown predictions after threshold: {unknown_count_before_spatial}")
 
-    # 空間整合性検証
+    # 空間整合性検証（距離ベース）
     if use_spatial_validation:
         predictions = validate_spatial_consistency(
             predictions,
@@ -235,6 +397,19 @@ def run_postprocess_pipeline(
         unknown_count_after_spatial = (predictions == unknown_label).sum()
         if logger:
             logger.info(f"Unknown predictions after spatial validation: {unknown_count_after_spatial}")
+
+    # IoU整合性検証
+    if use_iou_validation:
+        predictions = validate_iou_consistency(
+            predictions,
+            similarities,
+            bbox_df,
+            iou_threshold=iou_threshold,
+            unknown_label=unknown_label,
+        )
+        unknown_count_after_iou = (predictions == unknown_label).sum()
+        if logger:
+            logger.info(f"Unknown predictions after IoU validation: {unknown_count_after_iou}")
 
     return predictions, thresholds
 
