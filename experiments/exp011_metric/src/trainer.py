@@ -637,6 +637,12 @@ class PseudoLabelTrainer(Trainer):
             # 閾値以上のサンプルを選択
             mask = max_sims >= self.cfg.exp.pseudo_label_threshold
 
+            # 除外ラベルをフィルタリング
+            exclude_labels = self.cfg.exp.pseudo_label_exclude_labels or []
+            if exclude_labels:
+                for exclude_label in exclude_labels:
+                    mask = mask & (max_indices != exclude_label)
+
             # 擬似ラベルDataFrame作成
             pseudo_df = self.test_df[mask.cpu().numpy()].copy()
             pseudo_df["label_id"] = max_indices[mask].cpu().numpy()
