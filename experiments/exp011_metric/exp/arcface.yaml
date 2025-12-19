@@ -1,0 +1,9 @@
+defaults:  
+  - default@_here_ # defaultの値を設定してから上書きする
+
+model_name: tf_efficientnetv2_b0.in1k
+folds: [5, 6]
+use_arcface: true
+embedding_dim: 512
+arcface_s: 32.0
+arcface_m: 0.5
