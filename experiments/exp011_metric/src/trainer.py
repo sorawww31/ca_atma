@@ -73,6 +73,18 @@ class Trainer:
             fold_acc, fold_f1 = self._train_fold(train_df, train_idx, val_idx, fold)
             fold_results.append({"fold": fold, "acc": fold_acc, "f1": fold_f1})
 
+        # Custom folds (6, 7) for TTA/post-processing evaluation
+        for fold in self.cfg.exp.folds:
+            if fold < 5:
+                continue
+            train_idx, val_idx = self._get_custom_fold_splits(train_df, fold)
+            fold_acc, fold_f1 = self._train_fold(train_df, train_idx, val_idx, fold)
+            fold_results.append({"fold": fold, "acc": fold_acc, "f1": fold_f1})
+            # Comprehensive post-processing evaluation
+            self._evaluate_postprocess_comprehensive(
+                fold, train_df.iloc[train_idx], train_df.iloc[val_idx]
+            )
+
         self._output_train_summary(fold_results)
 
     def _train_fold(self, train_df, train_idx, val_idx, fold):
@@ -112,6 +124,8 @@ class Trainer:
         best_acc = 0.0
         best_model_state = None
         best_epoch = 0
+        best_preds = None
+        best_labels = None
         scaler = torch.amp.GradScaler("cuda")
 
         for epoch in range(self.cfg.exp.epochs):
@@ -125,12 +139,14 @@ class Trainer:
                 model_ema,
                 scaler,
             )
-            val_loss, val_acc, val_f1, f1_str = self._validate_iou_stratified(
-                model,
-                val_loader,
-                criterion,
-                model_ema,
-                epoch,
+            val_loss, val_acc, val_f1, f1_str, all_preds, all_labels = (
+                self._validate_iou_stratified(
+                    model,
+                    val_loader,
+                    criterion,
+                    model_ema,
+                    epoch,
+                )
             )
             scheduler.step()
 
@@ -145,6 +161,12 @@ class Trainer:
                     k: v.cpu().clone() for k, v in model.state_dict().items()
                 }
                 best_epoch = epoch
+                best_preds = all_preds
+                best_labels = all_labels
+
+        # エラー分析（通常のFold 0-4のみ）
+        if fold < 5:
+            self._log_per_label_error_analysis(best_preds, best_labels, fold)
 
         # 保存
         self._save_model(best_model_state, fold, best_acc, best_f1, best_epoch)
@@ -162,15 +184,234 @@ class Trainer:
         """Fold情報をログ"""
         train_labels = set(train_data["label_id"].unique())
         val_labels = set(val_data["label_id"].unique())
+        all_labels = set(range(self.cfg.exp.num_classes))
+
         unseen = val_labels - train_labels
+        missing_in_train = all_labels - train_labels
+
+        if missing_in_train:
+            self.logger.warning(
+                f"[Fold {fold + 1}] 訓練データに欠損ラベル: {sorted(missing_in_train)}。"
+                f"これらはゼロプロトタイプとして扱われます。"
+            )
         if unseen:
             self.logger.warning(
-                f"注意: 学習データに含まれない選手が検証データに {len(unseen)} 人います。"
+                f"[Fold {fold + 1}] 検証データの未見ラベル: {sorted(unseen)}。"
+                f"後処理で -1 に分類されるべきです。"
             )
+
         self.logger.info(
             f"[Fold {fold + 1}] Train: {len(train_data)}, Validation: {len(val_data)}"
         )
         self.logger.info(f"Validation quarters: {val_data['quarter'].unique()}")
+
+    def _get_custom_fold_splits(self, train_df, fold):
+        """Custom fold splits for TTA/post-processing evaluation.
+
+        Fold 6: Q1 as validation, Q2 for training
+        Fold 7: Q2 as validation, Q1 for training
+        """
+        if fold == 5:
+            val_mask = train_df["quarter"].str.startswith("Q1")
+            train_mask = train_df["quarter"].str.startswith("Q2")
+        elif fold == 6:
+            val_mask = train_df["quarter"].str.startswith("Q2")
+            train_mask = train_df["quarter"].str.startswith("Q1")
+        else:
+            raise ValueError(f"Custom fold {fold} is not supported")
+
+        train_idx = train_df.index[train_mask].tolist()
+        val_idx = train_df.index[val_mask].tolist()
+        return train_idx, val_idx
+
+    def _evaluate_postprocess_comprehensive(self, fold, train_data, val_data):
+        """カスタムFold (5, 6) の包括的評価
+
+        1. 未見ラベル（訓練に存在せず検証に存在）を特定
+        2. 見たラベルのみで閾値を最適化（データリーク防止）
+        3. 全データに閾値を適用し、未見ラベル → -1 を検証
+        4. 全ラベル（-1 から num_classes-1）のマクロF1を計算
+        """
+        import numpy as np
+        from sklearn.metrics import f1_score as sklearn_f1_score
+        from src.postprocess import (
+            apply_class_thresholds,
+            find_optimal_thresholds_per_class,
+            validate_spatial_consistency,
+        )
+
+        oof_path = self.cfg.env.exp_output_dir / f"oof_fold_{fold}.pt"
+        oof_data = torch.load(oof_path, map_location="cpu", weights_only=False)
+
+        similarities = oof_data["similarities"]
+        labels = oof_data["labels"]
+        valid_mask = oof_data.get("valid_mask", None)
+        unknown_label = self.cfg.exp.unknown_label
+
+        # 訓練/検証ラベルの特定
+        train_labels = set(train_data["label_id"].unique())
+        val_labels = set(val_data["label_id"].unique())
+        unseen_labels = val_labels - train_labels
+
+        self.logger.info("=" * 70)
+        self.logger.info(f"[Fold {fold + 1}] Post-processing Comprehensive Evaluation")
+        self.logger.info(f"Train labels ({len(train_labels)}): {sorted(train_labels)}")
+        self.logger.info(f"Val labels ({len(val_labels)}): {sorted(val_labels)}")
+        self.logger.info(f"Unseen labels: {sorted(unseen_labels)}")
+
+        # valid_maskがない場合は訓練ラベルから作成（後方互換性）
+        if valid_mask is None:
+            valid_mask = np.array(
+                [i in train_labels for i in range(self.cfg.exp.num_classes)]
+            )
+            self.logger.info("valid_mask not found in OOF, computing from train_labels")
+
+        self.logger.info(
+            f"Valid prototype classes: {valid_mask.sum()}/{len(valid_mask)}"
+        )
+
+        # Step 1: 見たサンプル（訓練ラベルのサンプル）のみで閾値を最適化
+        seen_sample_mask = np.array([l in train_labels for l in labels])
+        seen_similarities = similarities[seen_sample_mask]
+        seen_labels_array = labels[seen_sample_mask]
+
+        thresholds = find_optimal_thresholds_per_class(
+            seen_similarities,
+            seen_labels_array,
+            self.cfg.exp.num_classes,
+            steps=self.cfg.exp.threshold_search_steps,
+        )
+
+        # 未見クラスの閾値を1.0に設定（常に-1になる）
+        for ul in unseen_labels:
+            thresholds[ul] = 1.0
+
+        self.logger.info(f"Optimized thresholds: {thresholds}")
+
+        # Step 2: 全データに閾値を適用
+        preds = apply_class_thresholds(similarities, thresholds, unknown_label)
+
+        # 空間検証（オプション）
+        if self.cfg.exp.use_spatial_validation:
+            preds = validate_spatial_consistency(
+                preds,
+                similarities,
+                val_data.reset_index(drop=True),
+                distance_threshold=self.cfg.exp.spatial_distance_threshold,
+                unknown_label=unknown_label,
+            )
+
+        # Step 3: 未見ラベル → -1 の正解率を計算
+        self.logger.info("-" * 40)
+        self.logger.info("Unseen label detection:")
+        total_unseen_correct = 0
+        total_unseen_count = 0
+        for ul in sorted(unseen_labels):
+            mask = labels == ul
+            correct = (preds[mask] == unknown_label).sum()
+            total = mask.sum()
+            total_unseen_correct += correct
+            total_unseen_count += total
+            pct = 100 * correct / total if total > 0 else 0
+            self.logger.info(
+                f"  label_id={ul}: {correct}/{total} correctly → -1 ({pct:.1f}%)"
+            )
+
+        if total_unseen_count > 0:
+            overall_unseen_pct = 100 * total_unseen_correct / total_unseen_count
+            self.logger.info(
+                f"  Total unseen: {total_unseen_correct}/{total_unseen_count} ({overall_unseen_pct:.1f}%)"
+            )
+
+        # Step 4: マクロF1計算（-1含む）
+        # Ground truth: 未見ラベルは-1であるべき
+        gt_with_unknown = labels.copy()
+        for ul in unseen_labels:
+            gt_with_unknown[labels == ul] = unknown_label
+
+        all_labels_list = list(range(-1, self.cfg.exp.num_classes))
+        macro_f1 = sklearn_f1_score(
+            gt_with_unknown, preds, average="macro", labels=all_labels_list
+        )
+
+        # 見たラベルのみのF1も計算
+        seen_gt = gt_with_unknown[seen_sample_mask]
+        seen_preds = preds[seen_sample_mask]
+        seen_f1 = sklearn_f1_score(
+            seen_gt, seen_preds, average="macro", labels=all_labels_list
+        )
+
+        self.logger.info("-" * 40)
+        self.logger.info(
+            f"Overall Macro F1 (labels -1 to {self.cfg.exp.num_classes - 1}): {macro_f1:.4f}"
+        )
+        self.logger.info(f"Seen labels Macro F1: {seen_f1:.4f}")
+        self.logger.info(
+            f"Unknown predictions: {(preds == unknown_label).sum()}/{len(preds)}"
+        )
+        self.logger.info("=" * 70)
+
+        # Post-processing後のエラー分析（-1も含む）
+        self._log_per_label_error_analysis_with_unknown(preds, gt_with_unknown, fold)
+
+    def _log_per_label_error_analysis(self, preds, labels, fold):
+        """Per-Label エラー分析をログ出力"""
+        import numpy as np
+
+        preds = np.array(preds)
+        labels = np.array(labels)
+
+        self.logger.info(f"\n[Fold {fold + 1}] Per-Label Error Analysis:")
+        self.logger.info("-" * 80)
+        self.logger.info(
+            f"{'Label':>6} | {'n_true':>8} | {'n_pred':>8} | {'n_correct':>10} | {'Precision':>10} | {'Recall':>10}"
+        )
+        self.logger.info("-" * 80)
+
+        for label_id in range(self.cfg.exp.num_classes):
+            n_true = (labels == label_id).sum()
+            n_pred = (preds == label_id).sum()
+            n_correct = ((preds == label_id) & (labels == label_id)).sum()
+
+            precision = n_correct / n_pred if n_pred > 0 else 0.0
+            recall = n_correct / n_true if n_true > 0 else 0.0
+
+            self.logger.info(
+                f"{label_id:>6} | {n_true:>8} | {n_pred:>8} | {n_correct:>10} | {precision:>10.4f} | {recall:>10.4f}"
+            )
+
+        self.logger.info("-" * 80)
+
+    def _log_per_label_error_analysis_with_unknown(self, preds, labels, fold):
+        """Per-Label エラー分析をログ出力（-1を含む）"""
+        import numpy as np
+
+        preds = np.array(preds)
+        labels = np.array(labels)
+
+        self.logger.info(
+            f"\n[Fold {fold + 1}] Per-Label Error Analysis (Post-processing):"
+        )
+        self.logger.info("-" * 80)
+        self.logger.info(
+            f"{'Label':>6} | {'n_true':>8} | {'n_pred':>8} | {'n_correct':>10} | {'Precision':>10} | {'Recall':>10}"
+        )
+        self.logger.info("-" * 80)
+
+        # -1 (unknown) から始める
+        for label_id in range(-1, self.cfg.exp.num_classes):
+            n_true = (labels == label_id).sum()
+            n_pred = (preds == label_id).sum()
+            n_correct = ((preds == label_id) & (labels == label_id)).sum()
+
+            precision = n_correct / n_pred if n_pred > 0 else 0.0
+            recall = n_correct / n_true if n_true > 0 else 0.0
+
+            self.logger.info(
+                f"{label_id:>6} | {n_true:>8} | {n_pred:>8} | {n_correct:>10} | {precision:>10.4f} | {recall:>10.4f}"
+            )
+
+        self.logger.info("-" * 80)
 
     def _create_train_loader(self, train_data):
         """訓練ローダー作成"""
@@ -309,7 +550,7 @@ class Trainer:
         correct = sum(1 for p, l in zip(avg_preds, all_labels) if p == l)
         accuracy = correct / num_samples
 
-        return total_loss / num_samples, accuracy, avg_f1, f1_str
+        return total_loss / num_samples, accuracy, avg_f1, f1_str, avg_preds, all_labels
 
     def _log_epoch(
         self, epoch, train_loss, val_loss, val_acc, val_f1, f1_str, optimizer
@@ -361,9 +602,19 @@ class Trainer:
         self.logger.info(f"Prototypes saved: {path}")
         self.logger.info(f"Prototype shape: {prototype_data['prototypes'].shape}")
 
+        valid_mask = prototype_data.get("valid_mask", None)
+        if valid_mask is not None:
+            n_valid = valid_mask.sum().item()
+            self.logger.info(f"Valid prototype classes: {n_valid}/{len(valid_mask)}")
+
     @torch.no_grad()
     def _compute_prototypes(self, model, loader):
-        """プロトタイプ計算"""
+        """プロトタイプ計算
+
+        Returns:
+            dict: prototypes, valid_mask, all_embeddings, all_labels を含む辞書。
+                  valid_mask は訓練データに存在するラベルを示すブールマスク。
+        """
         model.eval()
         all_embeddings = []
         all_labels = []
@@ -380,15 +631,19 @@ class Trainer:
 
         embedding_dim = all_embeddings.shape[1]
         prototypes = torch.zeros(self.cfg.exp.num_classes, embedding_dim)
+        valid_mask = torch.zeros(self.cfg.exp.num_classes, dtype=torch.bool)
 
         for c in range(self.cfg.exp.num_classes):
             mask = all_labels == c
             if mask.sum() > 0:
                 prototype = all_embeddings[mask].mean(dim=0)
                 prototypes[c] = F.normalize(prototype, p=2, dim=0)
+                valid_mask[c] = True
+            # else: prototypes[c]はゼロベクトル、valid_mask[c]=False
 
         return {
             "prototypes": prototypes,
+            "valid_mask": valid_mask,
             "all_embeddings": all_embeddings,
             "all_labels": all_labels,
         }
@@ -402,15 +657,31 @@ class Trainer:
             prototype_path, map_location="cpu", weights_only=False
         )
 
-        oof_data = self._compute_oof(model, val_loader, prototype_data["prototypes"])
+        # valid_maskを取得（後方互換性のためNoneの場合もある）
+        valid_mask = prototype_data.get("valid_mask", None)
+
+        oof_data = self._compute_oof(
+            model, val_loader, prototype_data["prototypes"], valid_mask=valid_mask
+        )
         path = self.cfg.env.exp_output_dir / f"oof_fold_{fold}.pt"
         torch.save(oof_data, path)
         self.logger.info(f"OOF predictions saved: {path}")
         self.logger.info(f"OOF similarities shape: {oof_data['similarities'].shape}")
 
+        if valid_mask is not None:
+            n_valid = valid_mask.sum().item()
+            self.logger.info(
+                f"Valid classes for similarity: {n_valid}/{len(valid_mask)}"
+            )
+
     @torch.no_grad()
-    def _compute_oof(self, model, val_loader, prototypes):
-        """OOF予測計算"""
+    def _compute_oof(self, model, val_loader, prototypes, valid_mask=None):
+        """OOF予測計算
+
+        Args:
+            prototypes: [num_classes, embedding_dim] プロトタイプ
+            valid_mask: [num_classes] 有効なクラスを示すブールマスク（Tensorまたはnumpy配列）
+        """
         model.eval()
         all_embeddings = []
         all_labels = []
@@ -434,7 +705,22 @@ class Trainer:
         prototypes_norm = F.normalize(prototypes, p=2, dim=1)
         similarities = F.linear(all_embeddings, prototypes_norm)
 
-        return {"similarities": similarities.numpy(), "labels": all_labels.numpy()}
+        # 未見クラスの類似度を-infに設定（argmaxで選択されないようにする）
+        if valid_mask is not None:
+            # valid_maskがTensorの場合はそのまま使用、numpyの場合は変換
+            if isinstance(valid_mask, torch.Tensor):
+                mask = valid_mask
+            else:
+                mask = torch.tensor(valid_mask, dtype=torch.bool)
+            similarities[:, ~mask] = float("-inf")
+
+        return {
+            "similarities": similarities.numpy(),
+            "labels": all_labels.numpy(),
+            "valid_mask": valid_mask.numpy()
+            if isinstance(valid_mask, torch.Tensor)
+            else valid_mask,
+        }
 
     def _output_train_summary(self, fold_results):
         """訓練要約出力"""
