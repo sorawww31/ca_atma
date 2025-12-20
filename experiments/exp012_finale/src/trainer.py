@@ -1073,9 +1073,9 @@ class FullDataTrainer(Trainer):
             )
             train_df["frame_key"] = train_df.apply(get_frame_key, axis=1)
 
-        # Phase 1からの擬似ラベルを読み込み（存在する場合）
+        # Phase 1モデルから擬似ラベルを生成
         if self.cfg.exp.phase1_output_dir is not None:
-            self.pseudo_df = self._load_pseudo_labels()
+            self.pseudo_df = self._generate_pseudo_labels_from_phase1()
         else:
             self.pseudo_df = None
             self.logger.info("No phase1_output_dir specified, training without pseudo-labels")
@@ -1083,17 +1083,121 @@ class FullDataTrainer(Trainer):
         # 全データ訓練
         self._train_full_data(train_df)
 
-    def _load_pseudo_labels(self) -> pd.DataFrame:
-        """Phase 1から生成された擬似ラベルを読み込み"""
-        pseudo_path = self.cfg.exp.phase1_output_dir / "pseudo_labels.csv"
-        if not pseudo_path.exists():
-            self.logger.warning(f"Pseudo labels not found: {pseudo_path}")
+    def _generate_pseudo_labels_from_phase1(self) -> pd.DataFrame:
+        """Phase 1の5-Foldモデルを使って擬似ラベルを生成"""
+        from pathlib import Path
+        
+        phase1_dir = Path(self.cfg.exp.phase1_output_dir)
+        self.logger.info(f"Generating pseudo labels from Phase 1 models: {phase1_dir}")
+        
+        # テストデータ読み込み
+        test_df = pd.read_csv(self.cfg.env.input_dir / "test_meta.csv")
+        self.logger.info(f"Test samples for pseudo-labeling: {len(test_df)}")
+        
+        # Phase 1のモデルとプロトタイプをロード
+        model_files = sorted(phase1_dir.glob("*.pth"))
+        if not model_files:
+            self.logger.warning(f"No model files found in {phase1_dir}")
             return None
         
-        pseudo_df = pd.read_csv(pseudo_path)
+        self.logger.info(f"Found {len(model_files)} models in Phase 1 directory")
+        
+        # テストデータローダー
+        test_loader = create_dataloader(
+            test_df,
+            self.cfg.env.input_dir,
+            self.cfg.exp.img_size,
+            self.cfg.exp.batch_size,
+            self.cfg.exp.num_workers,
+            is_train=False,
+            is_test=True,
+            is_predict=True,
+            seed=self.cfg.exp.seed,
+        )
+        
+        # 全モデルの埋め込みを平均
+        all_embeddings = []
+        all_prototypes = []
+        
+        for model_path in model_files:
+            model = create_model(
+                model_name=self.cfg.exp.model_name,
+                num_classes=self.cfg.exp.num_classes,
+                pretrained=False,
+                img_size=self.cfg.exp.img_size,
+                use_arcface=self.cfg.exp.use_arcface,
+                embedding_dim=self.cfg.exp.embedding_dim,
+                arcface_s=self.cfg.exp.arcface_s,
+                arcface_m=self.cfg.exp.arcface_m,
+                gem_p=self.cfg.exp.gem_p,
+            )
+            model.load_state_dict(
+                torch.load(model_path, map_location=self.device, weights_only=True)
+            )
+            model.eval()
+            model = model.to(self.device)
+            
+            # 埋め込み抽出
+            embeddings = self._extract_embeddings(model, test_loader)
+            all_embeddings.append(embeddings)
+            
+            # 対応するプロトタイプをロード
+            fold_idx = model_path.stem.split("_")[-1]  # e.g., "model_0" -> "0"
+            proto_path = phase1_dir / f"prototypes_{fold_idx}.pt"
+            if proto_path.exists():
+                proto_data = torch.load(proto_path, map_location="cpu", weights_only=False)
+                all_prototypes.append(proto_data["prototypes"])
+            
+            del model
+            torch.cuda.empty_cache()
+            self.logger.info(f"Processed: {model_path.name}")
+        
+        if not all_embeddings or not all_prototypes:
+            self.logger.warning("No embeddings or prototypes extracted")
+            return None
+        
+        # 平均埋め込みと平均プロトタイプ
+        avg_embeddings = F.normalize(
+            torch.stack(all_embeddings).mean(dim=0), p=2, dim=1
+        )
+        avg_prototypes = F.normalize(
+            torch.stack(all_prototypes).mean(dim=0), p=2, dim=1
+        ).to(self.device)
+        
+        # 類似度計算
+        similarities = F.linear(avg_embeddings.to(self.device), avg_prototypes)
+        max_sims, max_indices = similarities.max(dim=1)
+        
+        # 閾値以上のサンプルを選択
+        threshold = self.cfg.exp.pseudo_label_threshold
+        mask = max_sims >= threshold
+        
+        # 擬似ラベルDataFrame作成
+        pseudo_df = test_df[mask.cpu().numpy()].copy()
+        pseudo_df["label_id"] = max_indices[mask].cpu().numpy()
+        pseudo_df["pseudo_similarity"] = max_sims[mask].cpu().numpy()
         pseudo_df["is_pseudo"] = True
-        self.logger.info(f"Loaded pseudo labels: {len(pseudo_df)} samples from {pseudo_path}")
+        
+        self.logger.info(f"Generated pseudo labels: {len(pseudo_df)} / {len(test_df)} samples")
+        self.logger.info(f"Threshold: {threshold}, Pass rate: {len(pseudo_df)/len(test_df)*100:.1f}%")
+        
+        # ラベル分布
+        if len(pseudo_df) > 0:
+            label_counts = pseudo_df["label_id"].value_counts()
+            self.logger.info(f"Pseudo-label distribution: {len(label_counts)} unique labels")
+        
         return pseudo_df
+
+    @torch.no_grad()
+    def _extract_embeddings(self, model, loader):
+        """埋め込み抽出"""
+        model.eval()
+        embeddings = []
+        for batch in loader:
+            images = batch["image"].to(self.device, non_blocking=True)
+            emb = model.get_embedding(images)
+            embeddings.append(emb.cpu())
+        return torch.cat(embeddings, dim=0)
 
     def _train_full_data(self, train_df):
         """全データで訓練（検証なし）"""
