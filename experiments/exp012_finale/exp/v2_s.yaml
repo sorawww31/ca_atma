@@ -1,9 +1,7 @@
 defaults:  
   - default@_here_ # defaultの値を設定してから上書きする
 
-model_name: efficientnetv2_rw_m.agc_in1k
-
-folds: [0, 1]
+model_name: tf_efficientnetv2_s.in21k_ft_in1k
 
 use_multi_crop_val: true
 

@@ -3,11 +3,7 @@ defaults:
 
 model_name: tf_efficientnetv2_b3.in21k_ft_in1k
 
-
-debug: true
 use_multi_crop_val: true
 
-# Pseudo-labeling test
-use_pseudo_label: true
-pseudo_label_iterations: 1
-pseudo_label_threshold: 0.85
+arcface_s: 32.0
+arcface_m: 0.7

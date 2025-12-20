@@ -1,11 +1,10 @@
 defaults:  
   - default@_here_ # defaultの値を設定してから上書きする
 
-model_name: efficientnet_b4.ra2_in1k
+model_name: efficientnet_b5.sw_in12k
 
 
-folds: [0, 1]
-
+lr: 1e-3
 use_multi_crop_val: true
 
 arcface_s: 32.0
