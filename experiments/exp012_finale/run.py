@@ -109,48 +109,68 @@ def main(
         mode="disabled" if cfg.exp.debug or not cfg.exp.use_wandb else "online",
     )
 
-    if not cfg.exp.only_predict:
-        # フレームベースのクロップ（訓練データ用）
-        if cfg.exp.use_frame_dataset and not cfg.exp.skip_preprocess:
-            preprocess_frames(
-                csv_path=cfg.env.input_dir / "train_meta.csv",
-                image_dir=cfg.exp.image_dir,
-                output_dir=cfg.exp.frame_crop_dir,
-                metadata_path=cfg.exp.frame_metadata_path,
-                LOGGER=LOGGER,
-                min_size=cfg.exp.img_size,
-                num_workers=cfg.exp.num_workers,
-                iou_thr=cfg.exp.nms_iou_thr,
-            )
+    # Phase-based execution
+    phase = getattr(cfg.exp, "phase", "phase1")
+    LOGGER.info(f"Running in phase: {phase}")
 
-        # IoU層別検証用クロップ（事前生成で高速化）
-        if cfg.exp.use_multi_crop_val and not cfg.exp.skip_preprocess:
-            from src.datasets_frame import load_frame_metadata
-            from src.preprocess_iou_crops import preprocess_iou_crops
+    if phase == "ensemble":
+        # Ensemble推論のみ
+        from src.predictor import ensemble_inference_main
+        LOGGER.info("Starting ensemble inference...")
+        ensemble_inference_main(cfg, LOGGER)
+    
+    elif phase == "phase2":
+        # Phase 2: 全データ訓練
+        if not cfg.exp.only_predict:
+            from src.trainer import phase2_train_main
+            LOGGER.info("Starting Phase 2: full-data training...")
+            phase2_train_main(cfg, LOGGER)
+        inference_main(cfg, LOGGER)
+    
+    else:  # phase1 or default
+        if not cfg.exp.only_predict:
+            # フレームベースのクロップ（訓練データ用）
+            if cfg.exp.use_frame_dataset and not cfg.exp.skip_preprocess:
+                preprocess_frames(
+                    csv_path=cfg.env.input_dir / "train_meta.csv",
+                    image_dir=cfg.exp.image_dir,
+                    output_dir=cfg.exp.frame_crop_dir,
+                    metadata_path=cfg.exp.frame_metadata_path,
+                    LOGGER=LOGGER,
+                    min_size=cfg.exp.img_size,
+                    num_workers=cfg.exp.num_workers,
+                    iou_thr=cfg.exp.nms_iou_thr,
+                )
 
-            # frame_metadataを読み込み
-            frame_metadata = load_frame_metadata(cfg.exp.frame_metadata_path)
-            LOGGER.info(f"Preprocessing IoU crops to: {cfg.exp.preprocessed_iou_dir}")
+            # IoU層別検証用クロップ（事前生成で高速化）
+            if cfg.exp.use_multi_crop_val and not cfg.exp.skip_preprocess:
+                from src.datasets_frame import load_frame_metadata
+                from src.preprocess_iou_crops import preprocess_iou_crops
 
-            preprocess_iou_crops(
-                metadata_dict=frame_metadata,
-                frame_crop_dir=cfg.exp.frame_crop_dir,
-                output_dir=cfg.exp.preprocessed_iou_dir,
-                seed=cfg.exp.seed,
-            )
+                # frame_metadataを読み込み
+                frame_metadata = load_frame_metadata(cfg.exp.frame_metadata_path)
+                LOGGER.info(f"Preprocessing IoU crops to: {cfg.exp.preprocessed_iou_dir}")
 
-        # 擬似ラベルモードか通常モードか
-        if cfg.exp.use_pseudo_label:
-            from src.trainer import pseudo_label_train_main
-            LOGGER.info("Starting pseudo-label training (includes iteration 0: normal training)...")
-            pseudo_label_train_main(cfg, LOGGER)
+                preprocess_iou_crops(
+                    metadata_dict=frame_metadata,
+                    frame_crop_dir=cfg.exp.frame_crop_dir,
+                    output_dir=cfg.exp.preprocessed_iou_dir,
+                    seed=cfg.exp.seed,
+                )
+
+            # 擬似ラベルモードか通常モードか
+            if cfg.exp.use_pseudo_label:
+                from src.trainer import pseudo_label_train_main
+                LOGGER.info("Starting pseudo-label training (includes iteration 0: normal training)...")
+                pseudo_label_train_main(cfg, LOGGER)
+            else:
+                train_main(cfg, LOGGER)
         else:
-            train_main(cfg, LOGGER)
-    else:
-        LOGGER.info("Only predict mode is enabled")
+            LOGGER.info("Only predict mode is enabled")
 
-    inference_main(cfg, LOGGER)
+        inference_main(cfg, LOGGER)
 
 
 if __name__ == "__main__":
     main()
+

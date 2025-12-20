@@ -110,3 +110,20 @@ class ExpConfig:
     use_pseudo_label: bool = False  # 擬似ラベルを使用するか
     pseudo_label_threshold: float = 0.85  # 信頼度閾値（類似度がこれ以上のサンプルを採用）
     pseudo_label_iterations: int = 2  # 擬似ラベル学習のイテレーション数（0のとき通常学習のみ）
+
+    # ========================================
+    # Phase/Ensemble Settings (コンペ終盤用)
+    # ========================================
+    
+    # Phase設定: "phase1" (5-Fold), "phase2" (全データ), "ensemble" (推論のみ)
+    phase: str = "phase1"
+    
+    # Phase 2用設定
+    train_full_data: bool = False  # Trueで全データ訓練（Foldなし）
+    phase1_output_dir: Optional[Path] = None  # Phase 1の出力ディレクトリ（擬似ラベル参照用）
+    phase2_seeds: list = field(default_factory=lambda: [100, 101, 102])  # Phase 2で使用するシード
+    
+    # Ensemble推論設定
+    ensemble_mode: str = "concat"  # "concat" or "average"
+    ensemble_dirs: Optional[list] = field(default_factory=lambda: [])  # アンサンブル対象ディレクトリ
+    oof_source_dirs: Optional[list] = field(default_factory=lambda: [])  # OOF取得元（閾値最適化用）
