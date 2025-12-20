@@ -284,10 +284,19 @@ class PseudoLabelDataset(Dataset):
             transformed = self.transform(image=img)
             img = transformed["image"]
 
-        return {
+        result = {
             "image": img,
             "label": torch.tensor(row["label_id"], dtype=torch.long),
         }
+
+        # frame_keyが存在する場合は追加（ConcatDatasetとの互換性のため）
+        if "frame_key" in row:
+            result["frame_key"] = row["frame_key"]
+        else:
+            # frame_keyが存在しない場合は-1を返す
+            result["frame_key"] = -1
+
+        return result
 
 
 def create_pseudo_label_dataloader(

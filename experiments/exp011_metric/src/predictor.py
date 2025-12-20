@@ -254,9 +254,8 @@ class Predictor:
             fixed_thresholds=self.cfg.exp.fixed_thresholds,
             use_spatial_validation=self.cfg.exp.use_spatial_validation,
             spatial_distance_threshold=self.cfg.exp.spatial_distance_threshold,
-            use_iou_validation=self.cfg.exp.use_iou_validation,
-            iou_threshold=self.cfg.exp.iou_threshold,
             threshold_search_steps=self.cfg.exp.threshold_search_steps,
+            threshold_decay=self.cfg.exp.threshold_decay,
             unknown_label=self.cfg.exp.unknown_label,
             logger=self.logger,
         )
