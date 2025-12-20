@@ -127,6 +127,8 @@ class PlayerEmbeddingModel(nn.Module):
                 pretrained=pretrained,
                 num_classes=0,
                 img_size=img_size,
+                drop_rate=0.3,
+                drop_path_rate=0.2,
             )
         except (TypeError, Exception) as e:
             # img_sizeがサポートされていないモデルの場合、img_sizeなしで再試行
@@ -134,7 +136,9 @@ class PlayerEmbeddingModel(nn.Module):
                 self.backbone = timm.create_model(
                     model_name,
                     pretrained=pretrained,
-                    num_classes = 0  ,
+                    num_classes = 0,
+                    drop_rate=0.3,
+                    drop_path_rate=0.2,
                 )
             else:
                 # その他の例外は再発生
