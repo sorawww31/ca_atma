@@ -108,5 +108,9 @@ class ExpConfig:
 
     # Pseudo-labeling settings
     use_pseudo_label: bool = False  # 擬似ラベルを使用するか
-    pseudo_label_threshold: float = 0.85  # 信頼度閾値（類似度がこれ以上のサンプルを採用）
-    pseudo_label_iterations: int = 2  # 擬似ラベル学習のイテレーション数（0のとき通常学習のみ）
+    pseudo_label_threshold: float = (
+        0.85  # 信頼度閾値（類似度がこれ以上のサンプルを採用）
+    )
+    pseudo_label_iterations: int = (
+        2  # 擬似ラベル学習のイテレーション数（0のとき通常学習のみ）
+    )
