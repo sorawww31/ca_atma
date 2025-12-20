@@ -271,18 +271,25 @@ class Trainer:
 
         # Step 1: 見たサンプル（訓練ラベルのサンプル）のみで閾値を最適化
         seen_sample_mask = np.array([l in train_labels for l in labels])
-        # seen_similarities = similarities[seen_sample_mask]
-        # seen_labels_array = labels[seen_sample_mask]
+        
+        if self.cfg.exp.per_class_thresholds is not None:
+            # 事前定義の閾値を使用
+            thresholds = np.array(self.cfg.exp.per_class_thresholds)
+        else:
+            # OOFデータから閾値を最適化
+            from src.postprocess import find_optimal_thresholds_per_class
+            seen_similarities = similarities[seen_sample_mask]
+            seen_labels_array = labels[seen_sample_mask]
+            
+            thresholds = find_optimal_thresholds_per_class(
+                seen_similarities,
+                seen_labels_array,
+                self.cfg.exp.num_classes,
+                steps=self.cfg.exp.threshold_search_steps,
+                fixed_thresholds=self.cfg.exp.fixed_thresholds,
+            )
 
-        # thresholds = find_optimal_thresholds_per_class(
-        #     seen_similarities,
-        #     seen_labels_array,
-        #     self.cfg.exp.num_classes,
-        #     steps=self.cfg.exp.threshold_search_steps,
-        # )
-        thresholds = self.cfg.exp.per_class_thresholds
-
-        # 未見クラスの閾値を1.0に設定（常に-1になる）]
+        # 未見クラスの閾値を1.0に設定（常に-1になる）
         if unseen_labels:
             for ul in unseen_labels:
                 thresholds[ul] = 1.0

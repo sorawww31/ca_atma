@@ -180,12 +180,12 @@ def validate_spatial_consistency(
                 sims = similarities[same_label_indices, label_id]
                 min_sim_local_idx = np.argmin(sims)
                 min_sim_idx = same_label_indices[min_sim_local_idx]
-                
+
                 if use_second_best:
                     # 現在のクラス（1位）を除外した類似度を取得
                     sample_sims = similarities[min_sim_idx].copy()
                     sample_sims[label_id] = -1.0  # 現在のクラスを除外
-                    
+
                     # 閾値を超えるクラスを探す
                     if thresholds is not None:
                         # 各クラスで閾値を超えているかチェック
@@ -193,7 +193,7 @@ def validate_spatial_consistency(
                     else:
                         # デフォルト閾値0.5を使用
                         above_threshold_mask = sample_sims >= 0.5
-                    
+
                     if above_threshold_mask.any():
                         # 閾値を超えるクラスの中で最も類似度が高いものを選択
                         masked_sims = np.where(above_threshold_mask, sample_sims, -1.0)
@@ -353,7 +353,6 @@ def run_postprocess_pipeline(
     iou_threshold: float = 0.5,
     threshold_search_steps: int = 20,
     use_spatial_second_best: bool = False,
-    threshold_search_steps: int = 50,
     threshold_decay: float = 1.0,
     unknown_label: int = -1,
     logger=None,
@@ -403,14 +402,18 @@ def run_postprocess_pipeline(
             logger.info(f"Optimized thresholds per class: {thresholds}")
             if fixed_thresholds:
                 logger.info(f"  (fixed labels: {fixed_thresholds})")
-            logger.info(f"  Mean threshold: {thresholds.mean():.4f}, Std: {thresholds.std():.4f}")
-        
+            logger.info(
+                f"  Mean threshold: {thresholds.mean():.4f}, Std: {thresholds.std():.4f}"
+            )
+
         # 閾値緩和係数を適用
         if threshold_decay < 1.0:
             original_mean = thresholds.mean()
             thresholds = thresholds * threshold_decay
             if logger:
-                logger.info(f"Applied threshold_decay={threshold_decay}: mean {original_mean:.4f} -> {thresholds.mean():.4f}")
+                logger.info(
+                    f"Applied threshold_decay={threshold_decay}: mean {original_mean:.4f} -> {thresholds.mean():.4f}"
+                )
     else:
         # デフォルト: 全クラス同じ閾値（ただし固定閾値は適用）
         thresholds = np.full(num_classes, 0.5)
@@ -428,7 +431,9 @@ def run_postprocess_pipeline(
 
     unknown_count_before_spatial = (predictions == unknown_label).sum()
     if logger:
-        logger.info(f"Unknown predictions after threshold: {unknown_count_before_spatial}")
+        logger.info(
+            f"Unknown predictions after threshold: {unknown_count_before_spatial}"
+        )
 
     # 空間整合性検証（距離ベース）
     if use_spatial_validation:
@@ -445,13 +450,16 @@ def run_postprocess_pipeline(
         unknown_count_after_spatial = (predictions == unknown_label).sum()
         # 変更された予測の数を計算
         changed_count = (predictions != predictions_before).sum()
-        second_best_applied = changed_count - (unknown_count_after_spatial - unknown_count_before_spatial)
+        second_best_applied = changed_count - (
+            unknown_count_after_spatial - unknown_count_before_spatial
+        )
         if logger:
-            logger.info(f"Unknown predictions after spatial validation: {unknown_count_after_spatial}")
+            logger.info(
+                f"Unknown predictions after spatial validation: {unknown_count_after_spatial}"
+            )
             logger.info(f"  Spatial validation changed {changed_count} predictions")
             if use_spatial_second_best:
                 logger.info(f"  Second-best class applied: {second_best_applied}")
-
 
     # IoU整合性検証
     if use_iou_validation:
@@ -464,7 +472,9 @@ def run_postprocess_pipeline(
         )
         unknown_count_after_iou = (predictions == unknown_label).sum()
         if logger:
-            logger.info(f"Unknown predictions after IoU validation: {unknown_count_after_iou}")
+            logger.info(
+                f"Unknown predictions after IoU validation: {unknown_count_after_iou}"
+            )
 
     return predictions, thresholds
 
