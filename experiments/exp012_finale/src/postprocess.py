@@ -119,17 +119,33 @@ def validate_spatial_consistency(
     bbox_df = bbox_df.reset_index(drop=True)
     result = predictions.copy()
 
-    # frame列が存在しない場合は何もしない
-    if "frame" not in bbox_df.columns:
+    # カラム名の互換性対応（train: session/frame, test: session_no/frame_in_session）
+    session_col = "session" if "session" in bbox_df.columns else "session_no"
+    frame_col = "frame" if "frame" in bbox_df.columns else "frame_in_session"
+
+    # frame_keyを生成（quarter + angle + session + frame で一意に識別）
+    required_cols = ["quarter", "angle", session_col, frame_col]
+    if not all(col in bbox_df.columns for col in required_cols):
+        # 必要なカラムがない場合は何もしない
         return result
+
+    frame_keys = (
+        bbox_df["quarter"].astype(str)
+        + "__"
+        + bbox_df["angle"].astype(str)
+        + "__"
+        + bbox_df[session_col].astype(int).astype(str).str.zfill(2)
+        + "__"
+        + bbox_df[frame_col].astype(int).astype(str).str.zfill(2)
+    )
 
     # 重心座標を計算
     centroids_x = bbox_df["x"].values + bbox_df["w"].values / 2
     centroids_y = bbox_df["y"].values + bbox_df["h"].values / 2
 
-    # フレームごとに処理
-    for frame_id in bbox_df["frame"].unique():
-        frame_mask = bbox_df["frame"].values == frame_id
+    # フレームごとに処理（frame_keyで一意に識別）
+    for frame_key in frame_keys.unique():
+        frame_mask = frame_keys.values == frame_key
         frame_indices = np.where(frame_mask)[0]
         frame_preds = predictions[frame_indices]
 
@@ -214,14 +230,16 @@ def run_postprocess_pipeline(
         # デフォルト: 全クラス同じ閾値
         thresholds = np.full(num_classes, 0.5)
         if logger:
-            logger.info(f"Using default threshold 0.5 for all classes")
+            logger.info("Using default threshold 0.5 for all classes")
 
     # クラス別閾値を適用
     predictions = apply_class_thresholds(similarities, thresholds, unknown_label)
 
     unknown_count_before_spatial = (predictions == unknown_label).sum()
     if logger:
-        logger.info(f"Unknown predictions after threshold: {unknown_count_before_spatial}")
+        logger.info(
+            f"Unknown predictions after threshold: {unknown_count_before_spatial}"
+        )
 
     # 空間整合性検証
     if use_spatial_validation:
@@ -234,7 +252,9 @@ def run_postprocess_pipeline(
         )
         unknown_count_after_spatial = (predictions == unknown_label).sum()
         if logger:
-            logger.info(f"Unknown predictions after spatial validation: {unknown_count_after_spatial}")
+            logger.info(
+                f"Unknown predictions after spatial validation: {unknown_count_after_spatial}"
+            )
 
     return predictions, thresholds
 

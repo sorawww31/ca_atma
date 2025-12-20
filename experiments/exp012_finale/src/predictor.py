@@ -347,8 +347,10 @@ class EnsemblePredictor:
         # Concat/Averageアンサンブル
         if self.cfg.exp.ensemble_mode == "concat":
             preds = self._predict_concat(test_loader, test_df)
+            self.logger.info(f"preds dim: {len(preds)}")
         else:
             preds = self._predict_average(test_loader, test_df)
+            self.logger.info(f"preds dim: {len(preds)}")
 
         self._save_submission(preds, test_df)
 
