@@ -49,12 +49,12 @@ def set_seed(seed: int = 42, deterministic: bool = True) -> None:
 
 def get_frame_key(row: pd.Series) -> str:
     """フレームを一意に識別するキーを生成"""
-    return f"{row['quarter']}__{row['angle']}__{row['session']:02d}__{row['frame']:02d}"
+    return f"{row['quarter']}__{row['angle']}__{int(row['session']):02d}__{int(row['frame']):02d}"
 
 
 def get_image_path(row: pd.Series, image_dir: Path) -> Path:
     """行データから画像パスを生成（訓練用）"""
-    fname = f"{row['quarter']}__{row['angle']}__{row['session']:02d}__{row['frame']:02d}.jpg"
+    fname = f"{row['quarter']}__{row['angle']}__{int(row['session']):02d}__{int(row['frame']):02d}.jpg"
     return image_dir / fname
 
 

@@ -1046,7 +1046,7 @@ def pseudo_label_train_main(cfg, logger):
 
 class FullDataTrainer(Trainer):
     """Phase 2: 全データで訓練するTrainer（擬似ラベル込み）
-    
+
     5-Fold CVではなく、全訓練データ + 擬似ラベルで単一モデルを訓練。
     主にアンサンブル用の最終モデル生成に使用。
     """
@@ -1078,7 +1078,9 @@ class FullDataTrainer(Trainer):
             self.pseudo_df = self._generate_pseudo_labels_from_phase1()
         else:
             self.pseudo_df = None
-            self.logger.info("No phase1_output_dir specified, training without pseudo-labels")
+            self.logger.info(
+                "No phase1_output_dir specified, training without pseudo-labels"
+            )
 
         # 全データ訓練
         self._train_full_data(train_df)
@@ -1086,22 +1088,22 @@ class FullDataTrainer(Trainer):
     def _generate_pseudo_labels_from_phase1(self) -> pd.DataFrame:
         """Phase 1の5-Foldモデルを使って擬似ラベルを生成"""
         from pathlib import Path
-        
+
         phase1_dir = Path(self.cfg.exp.phase1_output_dir)
         self.logger.info(f"Generating pseudo labels from Phase 1 models: {phase1_dir}")
-        
+
         # テストデータ読み込み
         test_df = pd.read_csv(self.cfg.env.input_dir / "test_meta.csv")
         self.logger.info(f"Test samples for pseudo-labeling: {len(test_df)}")
-        
+
         # Phase 1のモデルとプロトタイプをロード
         model_files = sorted(phase1_dir.glob("*.pth"))
         if not model_files:
             self.logger.warning(f"No model files found in {phase1_dir}")
             return None
-        
+
         self.logger.info(f"Found {len(model_files)} models in Phase 1 directory")
-        
+
         # テストデータローダー
         test_loader = create_dataloader(
             test_df,
@@ -1114,11 +1116,11 @@ class FullDataTrainer(Trainer):
             is_predict=True,
             seed=self.cfg.exp.seed,
         )
-        
+
         # 全モデルの埋め込みを平均
         all_embeddings = []
         all_prototypes = []
-        
+
         for model_path in model_files:
             model = create_model(
                 model_name=self.cfg.exp.model_name,
@@ -1136,26 +1138,28 @@ class FullDataTrainer(Trainer):
             )
             model.eval()
             model = model.to(self.device)
-            
+
             # 埋め込み抽出
             embeddings = self._extract_embeddings(model, test_loader)
             all_embeddings.append(embeddings)
-            
+
             # 対応するプロトタイプをロード
             fold_idx = model_path.stem.split("_")[-1]  # e.g., "model_0" -> "0"
             proto_path = phase1_dir / f"prototypes_{fold_idx}.pt"
             if proto_path.exists():
-                proto_data = torch.load(proto_path, map_location="cpu", weights_only=False)
+                proto_data = torch.load(
+                    proto_path, map_location="cpu", weights_only=False
+                )
                 all_prototypes.append(proto_data["prototypes"])
-            
+
             del model
             torch.cuda.empty_cache()
             self.logger.info(f"Processed: {model_path.name}")
-        
+
         if not all_embeddings or not all_prototypes:
             self.logger.warning("No embeddings or prototypes extracted")
             return None
-        
+
         # 平均埋め込みと平均プロトタイプ
         avg_embeddings = F.normalize(
             torch.stack(all_embeddings).mean(dim=0), p=2, dim=1
@@ -1163,29 +1167,53 @@ class FullDataTrainer(Trainer):
         avg_prototypes = F.normalize(
             torch.stack(all_prototypes).mean(dim=0), p=2, dim=1
         ).to(self.device)
-        
+
         # 類似度計算
         similarities = F.linear(avg_embeddings.to(self.device), avg_prototypes)
         max_sims, max_indices = similarities.max(dim=1)
-        
+
         # 閾値以上のサンプルを選択
         threshold = self.cfg.exp.pseudo_label_threshold
         mask = max_sims >= threshold
-        
+
         # 擬似ラベルDataFrame作成
         pseudo_df = test_df[mask.cpu().numpy()].copy()
         pseudo_df["label_id"] = max_indices[mask].cpu().numpy()
         pseudo_df["pseudo_similarity"] = max_sims[mask].cpu().numpy()
         pseudo_df["is_pseudo"] = True
-        
-        self.logger.info(f"Generated pseudo labels: {len(pseudo_df)} / {len(test_df)} samples")
-        self.logger.info(f"Threshold: {threshold}, Pass rate: {len(pseudo_df)/len(test_df)*100:.1f}%")
-        
-        # ラベル分布
+
+        self.logger.info(
+            f"Generated pseudo labels: {len(pseudo_df)} / {len(test_df)} samples"
+        )
+        self.logger.info(
+            f"Threshold: {threshold}, Pass rate: {len(pseudo_df) / len(test_df) * 100:.1f}%"
+        )
+
+        # 詳細なラベル分布を表示
+        self.logger.info("=" * 60)
+        self.logger.info("Pseudo-label distribution:")
+        self.logger.info("-" * 60)
         if len(pseudo_df) > 0:
-            label_counts = pseudo_df["label_id"].value_counts()
-            self.logger.info(f"Pseudo-label distribution: {len(label_counts)} unique labels")
-        
+            label_counts = pseudo_df["label_id"].value_counts().sort_index()
+            for label_id, count in label_counts.items():
+                pct = count / len(pseudo_df) * 100
+                self.logger.info(
+                    f"  Label {label_id:2d}: {count:5d} samples ({pct:5.1f}%)"
+                )
+            self.logger.info("-" * 60)
+            self.logger.info(
+                f"  Total: {len(pseudo_df)} samples, {len(label_counts)} unique labels"
+            )
+        else:
+            self.logger.info("  No pseudo labels generated!")
+
+        # 未採用サンプル（閾値未満）の統計
+        n_rejected = len(test_df) - len(pseudo_df)
+        self.logger.info(
+            f"  Rejected (below threshold): {n_rejected} samples ({n_rejected / len(test_df) * 100:.1f}%)"
+        )
+        self.logger.info("=" * 60)
+
         return pseudo_df
 
     @torch.no_grad()
@@ -1266,22 +1294,30 @@ class FullDataTrainer(Trainer):
         # 最終モデル保存
         final_model_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
         self._save_model_fulldata(final_model_state)
-        
-        # プロトタイプ保存
+
+        # プロトタイプ保存（擬似ラベル込み）
         model.load_state_dict(final_model_state)
-        self._save_prototypes_fulldata(model, train_df)
+        self._save_prototypes_fulldata(model, combined_train)
 
         self.logger.info("Full-data training completed!")
 
-    def _create_train_loader_full(self, train_data):
-        """全データ用訓練ローダー作成"""
-        train_frame_keys = set(train_data["frame_key"].unique())
+    def _create_train_loader_full(self, combined_train):
+        """全データ用訓練ローダー作成（擬似ラベル込み）
+
+        訓練データ: フレームベースローダー
+        擬似ラベル: テスト画像からのプレイヤーベースローダー
+        両者をCombinedDataLoaderで結合
+        """
+        # 訓練データ（擬似ラベルでない部分）のフレームキーを取得
+        train_only = combined_train[~combined_train.get("is_pseudo", False)]
+        train_frame_keys = set(train_only["frame_key"].unique())
         train_metadata = {
             k: v for k, v in self.frame_metadata.items() if k in train_frame_keys
         }
-        self.logger.info(f"Train frames: {len(train_metadata)}")
+        self.logger.info(f"Train frames (without pseudo): {len(train_metadata)}")
 
-        return create_frame_dataloader(
+        # フレームベースローダー（通常の訓練データ）
+        frame_loader = create_frame_dataloader(
             metadata_dict=train_metadata,
             crop_dir=self.cfg.exp.frame_crop_dir,
             img_size=self.cfg.exp.img_size,
@@ -1296,19 +1332,49 @@ class FullDataTrainer(Trainer):
             seed=self.cfg.exp.seed,
         )
 
+        # 擬似ラベルデータがある場合、CombinedDataLoaderで結合
+        pseudo_data = combined_train[combined_train.get("is_pseudo", False)]
+        if len(pseudo_data) > 0:
+            from src.datasets_player import create_pseudo_label_dataloader
+
+            self.logger.info(f"Pseudo-label samples: {len(pseudo_data)}")
+            pseudo_loader = create_pseudo_label_dataloader(
+                pseudo_data,
+                self.cfg.env.input_dir,
+                self.cfg.exp.img_size,
+                self.cfg.exp.batch_size,
+                self.cfg.exp.num_workers,
+                seed=self.cfg.exp.seed,
+            )
+            return CombinedDataLoader(
+                frame_loader, pseudo_loader, seed=self.cfg.exp.seed
+            )
+
+        return frame_loader
+
     def _save_model_fulldata(self, state):
         """全データ訓練モデル保存"""
         path = self.cfg.env.exp_output_dir / "model.pth"
         torch.save(state, path)
         self.logger.info(f"Full-data model saved: {path}")
 
-    def _save_prototypes_fulldata(self, model, train_df):
-        """プロトタイプ保存（全データ版）"""
-        self.logger.info("Computing prototypes from full training data...")
+    def _save_prototypes_fulldata(self, model, combined_train_df):
+        """プロトタイプ保存（全データ版 - 擬似ラベルなし）
 
+        exp010_psuedoと同じ方式: PlayerDataset + create_dataloaderを使用し、
+        擬似ラベルなしの訓練データのみからプロトタイプを計算する。
+        """
+        self.logger.info(
+            "Computing prototypes from training data (without pseudo-labels)..."
+        )
+
+        # 擬似ラベル抜きの訓練データのみ使用
+        train_only = combined_train_df[~combined_train_df["is_pseudo"]]
+        self.logger.info(f"Using {len(train_only)} training samples for prototypes")
+        # exp010_psuedoと同じ方式: PlayerDataset + create_dataloader
         crop_dir = self.cfg.exp.crop_dir / "train" if self.cfg.exp.use_crops else None
         full_train_loader = create_dataloader(
-            train_df,
+            train_only,
             self.cfg.exp.image_dir,
             self.cfg.exp.img_size,
             self.cfg.exp.batch_size,
@@ -1319,6 +1385,7 @@ class FullDataTrainer(Trainer):
         )
 
         prototype_data = self._compute_prototypes(model, full_train_loader)
+
         path = self.cfg.env.exp_output_dir / "prototypes.pt"
         torch.save(prototype_data, path)
         self.logger.info(f"Prototypes saved: {path}")

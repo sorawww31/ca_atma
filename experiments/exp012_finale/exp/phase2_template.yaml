@@ -4,7 +4,7 @@ defaults:
 # Phase 2: 全データ訓練用テンプレート
 phase: phase2
 train_full_data: true
-
+use_pseudo_label: true
 # Phase 1からの擬似ラベルパス（実行前に更新）
 # phase1_output_dir: output/model1_phase1
 

@@ -85,6 +85,18 @@ class Predictor:
         if not self.cfg.exp.use_arcface:
             return
 
+        # まず prototypes.pt（Full-data training用）を確認
+        single_proto_path = self.cfg.env.exp_output_dir / "prototypes.pt"
+        if single_proto_path.exists():
+            proto_data = torch.load(
+                single_proto_path, map_location="cpu", weights_only=False
+            )
+            self.prototypes = F.normalize(proto_data["prototypes"], p=2, dim=1)
+            self.logger.info(f"Loaded prototypes: {single_proto_path.name}")
+            self.logger.info(f"Prototypes shape: {self.prototypes.shape}")
+            return
+
+        # Fold形式のプロトタイプを探す
         prototype_paths = list(self.cfg.env.exp_output_dir.glob("prototypes_*.pt"))
         if not prototype_paths:
             raise ValueError("Prototypes not found.")
@@ -226,7 +238,21 @@ class Predictor:
         """後処理パイプライン実行"""
         self.logger.info("Using post-processing pipeline")
 
+        # まず現在のexp_output_dirを確認
         oof_paths = list(self.cfg.env.exp_output_dir.glob("oof_fold_*.pt"))
+
+        # なければphase1_output_dirを確認
+        if not oof_paths and self.cfg.exp.phase1_output_dir:
+            from pathlib import Path
+
+            phase1_dir = Path(self.cfg.exp.phase1_output_dir)
+            if phase1_dir.exists():
+                oof_paths = list(phase1_dir.glob("oof_fold_*.pt"))
+                if oof_paths:
+                    self.logger.info(
+                        f"Using OOF files from phase1_output_dir: {phase1_dir}"
+                    )
+
         oof_similarities = None
         oof_labels = None
 
@@ -283,11 +309,11 @@ def inference_main(cfg, logger):
 
 class EnsemblePredictor:
     """複数モデルディレクトリからのconcat/averageアンサンブル推論
-    
+
     ensemble_dirsで指定された各ディレクトリから:
     - model.pth (または *.pth) をロード
     - prototypes.pt (または prototypes_*.pt) をロード
-    
+
     各モデルでTTA付き埋め込みを抽出し、concat/averageして推論。
     """
 
@@ -306,7 +332,7 @@ class EnsemblePredictor:
 
         # ensemble_dirsからモデルとプロトタイプをロード
         self._load_ensemble_models()
-        
+
         test_loader = create_dataloader(
             test_df,
             self.cfg.env.input_dir,
@@ -329,20 +355,23 @@ class EnsemblePredictor:
     def _load_ensemble_models(self):
         """ensemble_dirsから各モデルをロード"""
         from pathlib import Path
+
         import yaml
-        
+
         ensemble_dirs = self.cfg.exp.ensemble_dirs
         if not ensemble_dirs:
-            raise ValueError("ensemble_dirs is empty. Please specify model directories.")
-        
+            raise ValueError(
+                "ensemble_dirs is empty. Please specify model directories."
+            )
+
         self.logger.info(f"Loading {len(ensemble_dirs)} models for ensemble...")
-        
+
         for dir_path_str in ensemble_dirs:
             dir_path = Path(dir_path_str)
             if not dir_path.exists():
                 self.logger.warning(f"Directory not found: {dir_path}")
                 continue
-            
+
             # model_nameをconfig.yamlから取得（存在する場合）
             config_path = dir_path / "config.yaml"
             if config_path.exists():
@@ -351,9 +380,9 @@ class EnsemblePredictor:
                 model_name = dir_config.get("model_name", self.cfg.exp.model_name)
             else:
                 model_name = self.cfg.exp.model_name
-            
+
             self.model_names[str(dir_path)] = model_name
-            
+
             # モデルファイル検索
             model_path = dir_path / "model.pth"
             if not model_path.exists():
@@ -364,9 +393,10 @@ class EnsemblePredictor:
                 else:
                     self.logger.warning(f"No model found in: {dir_path}")
                     continue
-            
+
             # モデル作成・ロード
             from src.models import create_model
+
             model = create_model(
                 model_name=model_name,
                 num_classes=self.cfg.exp.num_classes,
@@ -384,7 +414,7 @@ class EnsemblePredictor:
             model.eval()
             model = model.to(self.device)
             self.models[str(dir_path)] = model
-            
+
             # プロトタイプロード
             proto_path = dir_path / "prototypes.pt"
             if not proto_path.exists():
@@ -402,20 +432,20 @@ class EnsemblePredictor:
             else:
                 pd_data = torch.load(proto_path, map_location="cpu", weights_only=False)
                 prototype = pd_data["prototypes"]
-            
+
             self.prototypes[str(dir_path)] = prototype
             self.logger.info(f"Loaded: {dir_path.name} (model: {model_name})")
-        
+
         self.logger.info(f"Total models loaded: {len(self.models)}")
 
     def _predict_concat(self, loader, test_df):
         """Concat方式のアンサンブル推論"""
         self.logger.info(f"Using concat ensemble mode with {len(self.models)} models")
-        
+
         # 各モデルの埋め込みを抽出
         all_embeddings = []
         all_prototypes = []
-        
+
         for key in sorted(self.models.keys()):
             model = self.models[key]
             if self.cfg.exp.use_tta:
@@ -425,40 +455,40 @@ class EnsemblePredictor:
             all_embeddings.append(emb)
             all_prototypes.append(self.prototypes[key])
             self.logger.info(f"Extracted embeddings from {key}: shape={emb.shape}")
-        
+
         # Concat
         concat_emb = torch.cat(all_embeddings, dim=1)
         concat_proto = torch.cat(all_prototypes, dim=1)
-        
+
         self.logger.info(f"Concat embeddings shape: {concat_emb.shape}")
         self.logger.info(f"Concat prototypes shape: {concat_proto.shape}")
-        
+
         # 類似度計算
         concat_emb = F.normalize(concat_emb, p=2, dim=1)
         concat_proto = F.normalize(concat_proto, p=2, dim=1)
         similarities = F.linear(concat_emb, concat_proto)
-        
+
         self.logger.info(f"Similarities shape: {similarities.shape}")
-        
+
         # 後処理
         if self.cfg.exp.use_postprocess:
             preds = self._run_postprocess(similarities.numpy(), test_df)
         else:
             max_sims, max_indices = similarities.max(dim=1)
             preds = max_indices.tolist()
-        
+
         unknown_count = sum(1 for p in preds if p == self.cfg.exp.unknown_label)
         self.logger.info(f"Unknown players detected: {unknown_count}/{len(preds)}")
-        
+
         return preds
 
     def _predict_average(self, loader, test_df):
         """Average方式のアンサンブル推論"""
         self.logger.info(f"Using average ensemble mode with {len(self.models)} models")
-        
+
         all_embeddings = []
         all_prototypes = []
-        
+
         for key in sorted(self.models.keys()):
             model = self.models[key]
             if self.cfg.exp.use_tta:
@@ -467,19 +497,19 @@ class EnsemblePredictor:
                 emb = self._extract_embeddings(model, loader)
             all_embeddings.append(emb)
             all_prototypes.append(self.prototypes[key])
-        
+
         # Average
         avg_emb = F.normalize(torch.stack(all_embeddings).mean(dim=0), p=2, dim=1)
         avg_proto = F.normalize(torch.stack(all_prototypes).mean(dim=0), p=2, dim=1)
-        
+
         similarities = F.linear(avg_emb, avg_proto)
-        
+
         if self.cfg.exp.use_postprocess:
             preds = self._run_postprocess(similarities.numpy(), test_df)
         else:
             max_sims, max_indices = similarities.max(dim=1)
             preds = max_indices.tolist()
-        
+
         return preds
 
     @torch.no_grad()
@@ -529,7 +559,7 @@ class EnsemblePredictor:
         return torch.cat(all_embeddings, dim=0)
 
     def _run_postprocess(self, similarities, test_df):
-        """後処理パイプライン（OOFはoof_source_dirsから取得）"""
+        """後処理パイプライン（OOFはoof_source_dirsまたはphase1_output_dirから取得）"""
         self.logger.info("Using post-processing pipeline")
 
         oof_similarities = None
@@ -537,15 +567,28 @@ class EnsemblePredictor:
 
         # oof_source_dirsからOOFを読み込み
         oof_dirs = self.cfg.exp.oof_source_dirs or []
+
+        # oof_source_dirsがなく、phase1_output_dirがあればそれを使用
+        if not oof_dirs and self.cfg.exp.phase1_output_dir:
+            from pathlib import Path
+
+            phase1_dir = Path(self.cfg.exp.phase1_output_dir)
+            if phase1_dir.exists():
+                oof_dirs = [str(phase1_dir)]
+                self.logger.info(f"Using OOF from phase1_output_dir: {phase1_dir}")
+
         if oof_dirs:
             all_oof_sims = []
             all_oof_labels = []
             for oof_dir_str in oof_dirs:
                 from pathlib import Path
+
                 oof_dir = Path(oof_dir_str)
                 oof_files = list(oof_dir.glob("oof_fold_*.pt"))
                 for oof_path in oof_files:
-                    oof_data = torch.load(oof_path, map_location="cpu", weights_only=False)
+                    oof_data = torch.load(
+                        oof_path, map_location="cpu", weights_only=False
+                    )
                     all_oof_sims.append(oof_data["similarities"])
                     all_oof_labels.append(oof_data["labels"])
                     self.logger.info(f"Loaded OOF: {oof_path}")
@@ -554,7 +597,7 @@ class EnsemblePredictor:
                 oof_similarities = np.concatenate(all_oof_sims, axis=0)
                 oof_labels = np.concatenate(all_oof_labels, axis=0)
                 self.logger.info(f"OOF data: {oof_similarities.shape[0]} samples")
-        
+
         if oof_similarities is None:
             self.logger.warning("OOF files not found, using default thresholds")
 
