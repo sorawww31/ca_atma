@@ -215,4 +215,4 @@ def create_frame_dataloader(
         prefetch_factor=2 if num_workers > 0 else None,
         worker_init_fn=worker_init_fn if num_workers > 0 else None,
         generator=generator,
-    )
+    ), dataset

@@ -12,7 +12,7 @@ from src.utils import (
     load_image,
     worker_init_fn,
 )
-from torch.utils.data import Dataset
+from torch.utils.data import ConcatDataset, DataLoader, Dataset
 
 
 class PlayerDataset(Dataset):
@@ -256,14 +256,14 @@ def create_dataloader(
 
 class PseudoLabelDataset(Dataset):
     """擬似ラベル付きテストデータ用データセット
-    
+
     テスト画像から選手をクロップし、擬似ラベルを付与して返す。
     """
 
     def __init__(
         self,
         pseudo_df: pd.DataFrame,  # label_id付き（擬似ラベル）
-        image_dir: Path,          # テスト画像ディレクトリ
+        image_dir: Path,  # テスト画像ディレクトリ
         transform,
     ):
         self.df = pseudo_df.reset_index(drop=True)
@@ -275,7 +275,7 @@ class PseudoLabelDataset(Dataset):
 
     def __getitem__(self, idx: int) -> dict:
         row = self.df.iloc[idx]
-        
+
         # テスト画像パス（image_pathカラムを使用）
         img_path = get_image_path_from_rel(row, self.image_dir)
         img = load_image(img_path, None)
@@ -297,6 +297,7 @@ def create_pseudo_label_dataloader(
     batch_size: int,
     num_workers: int,
     seed: int = 42,
+    frame_dataset=None,
 ) -> torch.utils.data.DataLoader:
     """擬似ラベル付きテストデータ用データローダーを作成"""
     transform = get_train_transform(img_size, seed=seed)
@@ -309,6 +310,9 @@ def create_pseudo_label_dataloader(
 
     generator = torch.Generator()
     generator.manual_seed(seed)
+
+    if frame_dataset is not None:
+        dataset = ConcatDataset([dataset, frame_dataset])
 
     return torch.utils.data.DataLoader(
         dataset,

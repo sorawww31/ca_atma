@@ -271,16 +271,17 @@ class Trainer:
 
         # Step 1: 見たサンプル（訓練ラベルのサンプル）のみで閾値を最適化
         seen_sample_mask = np.array([l in train_labels for l in labels])
-        
+
         if self.cfg.exp.per_class_thresholds is not None:
             # 事前定義の閾値を使用
             thresholds = np.array(self.cfg.exp.per_class_thresholds)
         else:
             # OOFデータから閾値を最適化
             from src.postprocess import find_optimal_thresholds_per_class
+
             seen_similarities = similarities[seen_sample_mask]
             seen_labels_array = labels[seen_sample_mask]
-            
+
             thresholds = find_optimal_thresholds_per_class(
                 seen_similarities,
                 seen_labels_array,
@@ -428,8 +429,7 @@ class Trainer:
             k: v for k, v in self.frame_metadata.items() if k in train_frame_keys
         }
         self.logger.info(f"Train frames: {len(train_metadata)}")
-
-        return create_frame_dataloader(
+        dataloader, _ = create_frame_dataloader(
             metadata_dict=train_metadata,
             crop_dir=self.cfg.exp.frame_crop_dir,
             img_size=self.cfg.exp.img_size,
@@ -443,6 +443,7 @@ class Trainer:
             use_hard_label=self.cfg.exp.use_arcface,
             seed=self.cfg.exp.seed,
         )
+        return dataloader
 
     def _create_val_loader(self, val_data):
         """検証ローダー作成"""
@@ -1183,7 +1184,7 @@ class PseudoLabelTrainer(Trainer):
             self.logger.info(f"Train frames (without pseudo): {len(train_metadata)}")
 
             # フレームデータローダー（擬似ラベルなしの部分）
-            frame_loader = create_frame_dataloader(
+            _, frame_dataset = create_frame_dataloader(
                 metadata_dict=train_metadata,
                 crop_dir=self.cfg.exp.frame_crop_dir,
                 img_size=self.cfg.exp.img_size,
@@ -1210,9 +1211,9 @@ class PseudoLabelTrainer(Trainer):
                     self.cfg.exp.batch_size,
                     self.cfg.exp.num_workers,
                     seed=self.cfg.exp.seed,
+                    frame_dataset=frame_dataset,
                 )
-                return CombinedDataLoader(frame_loader, pseudo_loader)
-            return frame_loader
+                return pseudo_loader
         else:
             crop_dir = (
                 self.cfg.exp.crop_dir / "train" if self.cfg.exp.use_crops else None
@@ -1309,33 +1310,6 @@ class PseudoLabelTrainer(Trainer):
             )
 
         self.logger.info("-" * 80)
-
-
-class CombinedDataLoader:
-    """複数のDataLoaderをシャッフルして結合するラッパー
-
-    全バッチを収集してシャッフルし、均一に分布させる。
-    """
-
-    def __init__(self, *loaders, seed=42):
-        self.loaders = loaders
-        self.seed = seed
-
-    def __iter__(self):
-        all_batches = []
-        # 全バッチを収集
-        for loader in self.loaders:
-            for batch in loader:
-                all_batches.append(batch)
-
-        # シャッフル
-        random.Random(self.seed).shuffle(all_batches)
-
-        for batch in all_batches:
-            yield batch
-
-    def __len__(self):
-        return sum(len(loader) for loader in self.loaders)
 
 
 def pseudo_label_train_main(cfg, logger):

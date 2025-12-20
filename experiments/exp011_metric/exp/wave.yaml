@@ -10,6 +10,8 @@ use_pseudo_label: true
 pseudo_label_iterations: 1
 pseudo_label_threshold: 0.95
 
+arcface_m: 0.3
+
 fixed_thresholds:
   0: 1.0
   8: 1.0
