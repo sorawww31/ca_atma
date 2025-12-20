@@ -1,0 +1,12 @@
+defaults:  
+  - default@_here_ # defaultの値を設定してから上書きする
+
+model_name: timm/efficientnet_b0.ra_in1k
+
+
+folds: [0, 1]
+
+use_multi_crop_val: true
+
+arcface_s: 32.0
+arcface_m: 0.7
