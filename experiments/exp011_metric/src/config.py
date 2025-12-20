@@ -36,6 +36,10 @@ class ExpConfig:
     optimizer: str = "AdamW"
     scheduler: str = "CosineAnnealingLR"
     num_warmup_steps: int = 0
+
+    use_sam: bool = False
+    sam_rho: float = 0.05
+    sam_adaptive: bool = False
     # 検証設定
     val_ratio: float = 0.2
     seed: int = 42

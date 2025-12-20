@@ -8,6 +8,7 @@ Loss CutMixは矩形領域を入れ替えて同様に2つの損失を重み付�
 import numpy as np
 import torch
 import torch.nn as nn
+from src.utils import SAM, disable_running_stats, enable_running_stats
 
 
 class LossMixup:
@@ -40,7 +41,6 @@ class LossMixup:
             labels_b: シャッフルされたラベル [batch_size]
             lam: 混合比率（float）
         """
-        batch_size = images.size(0)
         use_mixup = self.mixup_alpha > 0
         use_cutmix = self.cutmix_alpha > 0
 
@@ -59,13 +59,12 @@ class LossMixup:
     def _apply_mixup(
         self, images: torch.Tensor, labels: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, float]:
-        batch_size = images.size(0)
         lam = (
             np.random.beta(self.mixup_alpha, self.mixup_alpha)
             if self.mixup_alpha > 0
             else 1.0
         )
-        indices = torch.randperm(batch_size, device=images.device)
+        indices = torch.randperm(images.size(0), device=images.device)
         mixed_images = lam * images + (1 - lam) * images[indices]
         labels_a = labels
         labels_b = labels[indices]
@@ -180,6 +179,144 @@ def train_one_epoch_arcface_mixup(
         if model_ema is not None:
             model_ema.update(model)
 
+        total_loss += loss.item() * images.size(0)
+        num_samples += images.size(0)
+
+    return total_loss / num_samples
+
+
+def train_one_epoch_arcface_mixup_with_sam(
+    model: nn.Module,
+    loader: torch.utils.data.DataLoader,
+    criterion: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    mixup_fn: LossMixup,
+    device: str,
+    model_ema=None,
+    scaler: torch.amp.GradScaler = None,
+) -> float:
+    """1エポック分の学習（ArcFace + Loss Mixup/CutMix対応 + SAM + AMP）
+
+    SAM使用時は2ステップ構造で学習する：
+    1. enable_running_stats → forward-backward → first_step
+    2. disable_running_stats → forward-backward → second_step
+
+    Mixup/CutMix後の画像に対して2つのラベルでArcFace出力を計算し、
+    損失を混合比率で加重平均する。
+
+    Args:
+        model: ArcFaceモデル
+        loader: データローダー
+        criterion: 損失関数（CrossEntropyLoss）
+        optimizer: オプティマイザ（SAMまたは通常のオプティマイザ）
+        mixup_fn: Loss Mixup/CutMix関数
+        device: デバイス
+        model_ema: EMAモデル（オプション）
+        scaler: GradScaler（AMP用、Noneの場合はAMP無効）
+
+    Returns:
+        平均損失
+    """
+    model.train()
+    total_loss = 0.0
+    num_samples = 0
+    use_amp = scaler is not None
+    use_sam = isinstance(optimizer, SAM)
+
+    for batch in loader:
+        images = batch["image"].to(device, non_blocking=True)
+        labels = batch["label"].to(device, non_blocking=True)
+
+        # Mixupを適用（最初のステップで1回だけ適用）
+        if mixup_fn is not None:
+            mixed_images, labels_a, labels_b, lam = mixup_fn(images, labels)
+        else:
+            mixed_images, labels_a, labels_b, lam = images, labels, labels, 1.0
+
+        if use_sam:
+            # SAM 1st step: enable running stats
+            enable_running_stats(model)
+            optimizer.zero_grad(set_to_none=True)
+            # first_stepを動的に設定（scaler.stepが呼び出す）
+            optimizer.step = optimizer.first_step
+
+            with torch.amp.autocast(device_type="cuda", enabled=use_amp):
+                if lam == 1.0:
+                    # Mixupなし：標準のArcFace forward
+                    outputs = model(mixed_images, labels_a)
+                    loss = criterion(outputs, labels_a)
+                else:
+                    # Loss Mixup: 2つのラベルでそれぞれ損失を計算し、加重平均
+                    outputs_a = model(mixed_images, labels_a)
+                    outputs_b = model(mixed_images, labels_b)
+                    loss = lam * criterion(outputs_a, labels_a) + (1 - lam) * criterion(
+                        outputs_b, labels_b
+                    )
+
+            if use_amp:
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
+
+            # SAM 2nd step: disable running stats
+            optimizer.zero_grad(set_to_none=True)
+            disable_running_stats(model)
+            # second_stepを動的に設定（scaler.stepが呼び出す）
+            optimizer.step = optimizer.second_step
+
+            with torch.amp.autocast(device_type="cuda", enabled=use_amp):
+                if lam == 1.0:
+                    # Mixupなし：標準のArcFace forward
+                    outputs = model(mixed_images, labels_a)
+                    loss = criterion(outputs, labels_a)
+                else:
+                    # Loss Mixup: 2つのラベルでそれぞれ損失を計算し、加重平均
+                    outputs_a = model(mixed_images, labels_a)
+                    outputs_b = model(mixed_images, labels_b)
+                    loss = lam * criterion(outputs_a, labels_a) + (1 - lam) * criterion(
+                        outputs_b, labels_b
+                    )
+
+            if use_amp:
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
+        else:
+            # 通常のオプティマイザの場合
+            optimizer.zero_grad(set_to_none=True)
+
+            with torch.amp.autocast(device_type="cuda", enabled=use_amp):
+                if lam == 1.0:
+                    # Mixupなし：標準のArcFace forward
+                    outputs = model(mixed_images, labels_a)
+                    loss = criterion(outputs, labels_a)
+                else:
+                    # Loss Mixup: 2つのラベルでそれぞれ損失を計算し、加重平均
+                    outputs_a = model(mixed_images, labels_a)
+                    outputs_b = model(mixed_images, labels_b)
+                    loss = lam * criterion(outputs_a, labels_a) + (1 - lam) * criterion(
+                        outputs_b, labels_b
+                    )
+
+            if use_amp:
+                scaler.scale(loss).backward()
+                scaler.step(optimizer)
+                scaler.update()
+            else:
+                loss.backward()
+                optimizer.step()
+
+        # EMAを更新
+        if model_ema is not None:
+            model_ema.update(model)
+
+        # 損失の記録（最初のステップの損失を使用）
         total_loss += loss.item() * images.size(0)
         num_samples += images.size(0)
 

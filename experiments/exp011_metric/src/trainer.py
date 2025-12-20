@@ -17,10 +17,18 @@ from src.datasets_player import (
     create_dataloader,
     create_preprocessed_iou_val_dataloader,
 )
-from src.mixup_arcface import LossMixup, train_one_epoch_arcface_mixup
+from src.mixup_arcface import (
+    LossMixup,
+    train_one_epoch_arcface_mixup,
+    train_one_epoch_arcface_mixup_with_sam,
+)
 from src.models import create_model
 from src.nms import apply_nms_per_frame
-from src.utils import get_frame_key, get_optimizer, set_seed
+from src.utils import (
+    get_frame_key,
+    get_optimizer,
+    set_seed,
+)
 from timm.utils import ModelEmaV3
 
 import wandb
@@ -117,6 +125,9 @@ class Trainer:
             self.cfg.exp.weight_decay,
             self.cfg.exp.epochs,
             self.cfg.exp.num_warmup_steps,
+            self.cfg.exp.use_sam,
+            self.cfg.exp.sam_rho,
+            self.cfg.exp.sam_adaptive,
         )
 
         # 訓練ループ
@@ -129,16 +140,28 @@ class Trainer:
         scaler = torch.amp.GradScaler("cuda")
 
         for epoch in range(self.cfg.exp.epochs):
-            train_loss = train_one_epoch_arcface_mixup(
-                model,
-                train_loader,
-                criterion,
-                optimizer,
-                mixup_fn,
-                self.device,
-                model_ema,
-                scaler,
-            )
+            if self.cfg.exp.use_sam:
+                train_loss = train_one_epoch_arcface_mixup_with_sam(
+                    model,
+                    train_loader,
+                    criterion,
+                    optimizer,
+                    mixup_fn,
+                    self.device,
+                    model_ema,
+                    scaler,
+                )
+            else:
+                train_loss = train_one_epoch_arcface_mixup(
+                    model,
+                    train_loader,
+                    criterion,
+                    optimizer,
+                    mixup_fn,
+                    self.device,
+                    model_ema,
+                    scaler,
+                )
             val_loss, val_acc, val_f1, f1_str, all_preds, all_labels = (
                 self._validate_iou_stratified(
                     model,
@@ -1110,6 +1133,9 @@ class PseudoLabelTrainer(Trainer):
             self.cfg.exp.weight_decay,
             self.cfg.exp.epochs,
             self.cfg.exp.num_warmup_steps,
+            self.cfg.exp.use_sam,
+            self.cfg.exp.sam_rho,
+            self.cfg.exp.sam_adaptive,
         )
 
         # 訓練ループ
@@ -1120,16 +1146,28 @@ class PseudoLabelTrainer(Trainer):
         scaler = torch.amp.GradScaler("cuda")
 
         for epoch in range(self.cfg.exp.epochs):
-            train_loss = train_one_epoch_arcface_mixup(
-                model,
-                train_loader,
-                criterion,
-                optimizer,
-                mixup_fn,
-                self.device,
-                model_ema,
-                scaler,
-            )
+            if self.cfg.exp.use_sam:
+                train_loss = train_one_epoch_arcface_mixup_with_sam(
+                    model,
+                    train_loader,
+                    criterion,
+                    optimizer,
+                    mixup_fn,
+                    self.device,
+                    model_ema,
+                    scaler,
+                )
+            else:
+                train_loss = train_one_epoch_arcface_mixup(
+                    model,
+                    train_loader,
+                    criterion,
+                    optimizer,
+                    mixup_fn,
+                    self.device,
+                    model_ema,
+                    scaler,
+                )
             val_loss, val_acc, val_f1, f1_str, all_preds, all_labels = (
                 self._validate_with_error_analysis(
                     model, val_loader, criterion, model_ema, epoch
