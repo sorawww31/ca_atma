@@ -1042,3 +1042,186 @@ def pseudo_label_train_main(cfg, logger):
     """擬似ラベル訓練メイン関数"""
     trainer = PseudoLabelTrainer(cfg, logger)
     trainer.run()
+
+
+class FullDataTrainer(Trainer):
+    """Phase 2: 全データで訓練するTrainer（擬似ラベル込み）
+    
+    5-Fold CVではなく、全訓練データ + 擬似ラベルで単一モデルを訓練。
+    主にアンサンブル用の最終モデル生成に使用。
+    """
+
+    def __init__(self, cfg, logger):
+        super().__init__(cfg, logger)
+        self.pseudo_df = None
+
+    def run(self):
+        """全データ訓練メインループ"""
+        set_seed(self.cfg.exp.seed)
+
+        # データ読み込み
+        train_df = pd.read_csv(self.cfg.env.input_dir / "train_meta.csv")
+        self.logger.info(f"Train samples: {len(train_df)}")
+        train_df = apply_nms_per_frame(train_df, iou_thr=self.cfg.exp.nms_iou_thr)
+        self.logger.info(f"Train samples after NMS: {len(train_df)}")
+
+        # フレームメタデータ
+        if self.cfg.exp.use_frame_dataset:
+            self.frame_metadata = load_frame_metadata(self.cfg.exp.frame_metadata_path)
+            self.logger.info(
+                f"Loaded frame metadata: {len(self.frame_metadata)} frames"
+            )
+            train_df["frame_key"] = train_df.apply(get_frame_key, axis=1)
+
+        # Phase 1からの擬似ラベルを読み込み（存在する場合）
+        if self.cfg.exp.phase1_output_dir is not None:
+            self.pseudo_df = self._load_pseudo_labels()
+        else:
+            self.pseudo_df = None
+            self.logger.info("No phase1_output_dir specified, training without pseudo-labels")
+
+        # 全データ訓練
+        self._train_full_data(train_df)
+
+    def _load_pseudo_labels(self) -> pd.DataFrame:
+        """Phase 1から生成された擬似ラベルを読み込み"""
+        pseudo_path = self.cfg.exp.phase1_output_dir / "pseudo_labels.csv"
+        if not pseudo_path.exists():
+            self.logger.warning(f"Pseudo labels not found: {pseudo_path}")
+            return None
+        
+        pseudo_df = pd.read_csv(pseudo_path)
+        pseudo_df["is_pseudo"] = True
+        self.logger.info(f"Loaded pseudo labels: {len(pseudo_df)} samples from {pseudo_path}")
+        return pseudo_df
+
+    def _train_full_data(self, train_df):
+        """全データで訓練（検証なし）"""
+        self.logger.info("=" * 100)
+        self.logger.info("Phase 2: Full-data training (no validation)")
+        self.logger.info(f"Seed: {self.cfg.exp.seed}")
+        self.logger.info("=" * 100)
+
+        # 訓練データ準備
+        train_data = train_df.copy()
+        train_data["is_pseudo"] = False
+
+        # 擬似ラベルを追加
+        if self.pseudo_df is not None and len(self.pseudo_df) > 0:
+            combined_train = pd.concat([train_data, self.pseudo_df], ignore_index=True)
+            self.logger.info(
+                f"Training data: {len(train_data)} original + "
+                f"{len(self.pseudo_df)} pseudo = {len(combined_train)} total"
+            )
+        else:
+            combined_train = train_data
+            self.logger.info(f"Training data: {len(combined_train)} samples")
+
+        # データローダー
+        train_loader = self._create_train_loader_full(combined_train)
+
+        # モデル
+        model = self._create_model()
+        model_ema = self._create_ema(model)
+
+        # 損失・オプティマイザ
+        criterion = nn.CrossEntropyLoss(label_smoothing=self.cfg.exp.label_smoothing)
+        mixup_fn = self._create_mixup()
+        optimizer, scheduler = get_optimizer(
+            model,
+            self.cfg.exp.optimizer,
+            self.cfg.exp.scheduler,
+            self.cfg.exp.lr,
+            self.cfg.exp.weight_decay,
+            self.cfg.exp.epochs,
+            self.cfg.exp.num_warmup_steps,
+        )
+
+        # 訓練ループ（検証なし）
+        scaler = torch.amp.GradScaler("cuda")
+
+        for epoch in range(self.cfg.exp.epochs):
+            train_loss = train_one_epoch_arcface_mixup(
+                model,
+                train_loader,
+                criterion,
+                optimizer,
+                mixup_fn,
+                self.device,
+                model_ema,
+                scaler,
+            )
+            scheduler.step()
+
+            self.logger.info(
+                f"[Epoch {epoch}] Train Loss: {train_loss:.4f}, "
+                f"LR: {optimizer.param_groups[0]['lr']:.6f}"
+            )
+            wandb.log({"train_loss": train_loss, "lr": optimizer.param_groups[0]["lr"]})
+
+        # 最終モデル保存
+        final_model_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+        self._save_model_fulldata(final_model_state)
+        
+        # プロトタイプ保存
+        model.load_state_dict(final_model_state)
+        self._save_prototypes_fulldata(model, train_df)
+
+        self.logger.info("Full-data training completed!")
+
+    def _create_train_loader_full(self, train_data):
+        """全データ用訓練ローダー作成"""
+        train_frame_keys = set(train_data["frame_key"].unique())
+        train_metadata = {
+            k: v for k, v in self.frame_metadata.items() if k in train_frame_keys
+        }
+        self.logger.info(f"Train frames: {len(train_metadata)}")
+
+        return create_frame_dataloader(
+            metadata_dict=train_metadata,
+            crop_dir=self.cfg.exp.frame_crop_dir,
+            img_size=self.cfg.exp.img_size,
+            num_classes=self.cfg.exp.num_classes,
+            batch_size=self.cfg.exp.batch_size,
+            num_workers=self.cfg.exp.num_workers,
+            is_train=True,
+            min_visibility=self.cfg.exp.min_visibility,
+            min_main_visibility=self.cfg.exp.min_main_visibility,
+            max_retry=self.cfg.exp.max_retry,
+            use_hard_label=self.cfg.exp.use_arcface,
+            seed=self.cfg.exp.seed,
+        )
+
+    def _save_model_fulldata(self, state):
+        """全データ訓練モデル保存"""
+        path = self.cfg.env.exp_output_dir / "model.pth"
+        torch.save(state, path)
+        self.logger.info(f"Full-data model saved: {path}")
+
+    def _save_prototypes_fulldata(self, model, train_df):
+        """プロトタイプ保存（全データ版）"""
+        self.logger.info("Computing prototypes from full training data...")
+
+        crop_dir = self.cfg.exp.crop_dir / "train" if self.cfg.exp.use_crops else None
+        full_train_loader = create_dataloader(
+            train_df,
+            self.cfg.exp.image_dir,
+            self.cfg.exp.img_size,
+            self.cfg.exp.batch_size,
+            self.cfg.exp.num_workers,
+            is_train=False,
+            crop_dir=crop_dir,
+            seed=self.cfg.exp.seed,
+        )
+
+        prototype_data = self._compute_prototypes(model, full_train_loader)
+        path = self.cfg.env.exp_output_dir / "prototypes.pt"
+        torch.save(prototype_data, path)
+        self.logger.info(f"Prototypes saved: {path}")
+        self.logger.info(f"Prototype shape: {prototype_data['prototypes'].shape}")
+
+
+def phase2_train_main(cfg, logger):
+    """Phase 2 全データ訓練メイン関数"""
+    trainer = FullDataTrainer(cfg, logger)
+    trainer.run()
