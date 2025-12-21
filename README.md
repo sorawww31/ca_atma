@@ -5,11 +5,6 @@ Why: Help collaborators reproduce runs and understand experiment evolution.
 -->
 # atmaCup22
 
-## 概要
-- Docker + Hydra で実験を再現可能に管理
-- `experiments/expNNN_name/` ごとに major 実験を分離し、`exp/*.yaml` で minor を切り替える
-- データは `input/atmacup22/` 配下、出力は各実験の `output/{minor}` 配下を想定
-
 ## コンペ情報
 - 名称: CA x atmaCup 3rd（atmaCup22）
 - 期間: 2025/12/14 00:00 〜 2025/12/21 16:00
@@ -17,7 +12,6 @@ Why: Help collaborators reproduce runs and understand experiment evolution.
 - 参加規模: チーム 241 / 提出 2564 / ディスカッション 30
 - データソース: atmaCup22_2nd.zip（39.8 MB）
 
-## コンペ概要（詳細）
 ### 目的
 - 試合動画から切り出した静止画に対して、BBox に写っている選手IDを予測する
 - 入力: 画像 + BBox（位置情報）
@@ -30,7 +24,7 @@ Why: Help collaborators reproduce runs and understand experiment evolution.
 
 ## 成績
 - 全体: 16位
-- 学生: 3位
+- 学生: 3位 (賞金1万円！)
 
 ## セットアップと実行
 ```sh
