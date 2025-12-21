@@ -1,0 +1,10 @@
+defaults:  
+  - default@_here_ # defaultの値を設定してから上書きする
+
+model_name: seresnext50_32x4d.racm_in1k
+
+
+use_multi_crop_val: true
+
+arcface_s: 32.0
+arcface_m: 0.7

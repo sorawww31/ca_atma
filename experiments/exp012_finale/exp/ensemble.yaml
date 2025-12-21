@@ -1,0 +1,33 @@
+defaults:  
+  - default@_here_
+
+# Ensemble推論設定
+only_predict: true
+phase: ensemble
+ensemble_mode: concat  # "concat" or "average"
+
+# アンサンブル対象のディレクトリを列挙
+# 訓練後、実際のパスに更新してください
+ensemble_dirs:
+  - output/model1_phase2_s100
+  - output/model1_phase2_s101
+  - output/model1_phase2_s102
+  # - output/model2_phase2_s100
+  # - output/model2_phase2_s101
+  # - output/model2_phase2_s102
+
+# OOF（閾値最適化用）は Phase 1 から取得
+oof_source_dirs:
+  - output/model1_phase1
+  # - output/model2_phase1
+
+# 後処理設定
+use_postprocess: true
+use_spatial_validation: true
+spatial_distance_threshold: 200.0
+threshold_search_steps: 100
+
+# TTA設定
+use_tta: true
+tta_hflip: true
+tta_scales: [0.9, 1.0, 1.1]

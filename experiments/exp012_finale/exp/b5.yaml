@@ -1,0 +1,11 @@
+defaults:  
+  - default@_here_ # defaultの値を設定してから上書きする
+
+model_name: efficientnet_b5.sw_in12k
+
+
+lr: 1e-3
+use_multi_crop_val: true
+
+arcface_s: 32.0
+arcface_m: 0.7

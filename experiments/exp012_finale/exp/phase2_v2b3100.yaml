@@ -1,0 +1,25 @@
+defaults:  
+  - default@_here_
+
+# Phase 2: 全データ訓練用テンプレート
+phase: phase2
+train_full_data: true
+
+# Phase 1からの擬似ラベルパス（実行前に更新）
+phase1_output_dir: /hpc_share/ce255037/kaggle-project/ca_atma/experiments/exp012_finale/output/v2_b3
+
+# モデル設定（Phase 1と同じものを使用）
+model_name: tf_efficientnetv2_b3.in21k_ft_in1k
+
+# シード（phase2_seedsから1つを選択して指定）
+seed: 100
+use_pseudo_label: true
+pseudo_label_threshold: 0.95  # 類似度がこれ以上のサンプルを採用
+# 学習設定
+epochs: 45
+
+# ArcFace設定
+arcface_s: 32.0
+arcface_m: 0.7
+
+per_class_thresholds: [1.0, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 0.85, 1.0, 0.85, 0.85]
