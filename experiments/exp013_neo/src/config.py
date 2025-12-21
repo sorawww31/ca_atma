@@ -86,6 +86,12 @@ class ExpConfig:
     threshold_search_steps: int = 100  # 閾値探索のグリッド数
     gem_p: Optional[float] = 3.0  # GeM poolingのp値
 
+    # ILP Post-processing settings
+    use_ilp_postprocess: bool = False  # ILP後処理を使用するか
+    ilp_mu: float = 2.0  # 同時刻重複ペナルティ
+    ilp_max_dist: float = 1.0  # 距離正規化の最大値（ピクセル単位からの正規化係数）
+    ilp_normalize_coords: bool = True  # 座標を正規化するか
+
     # TTA (Test Time Augmentation) settings
     use_tta: bool = True  # TTAを使用するか
     tta_hflip: bool = True  # 水平フリップTTAを使用するか
@@ -108,5 +114,17 @@ class ExpConfig:
 
     # Pseudo-labeling settings
     use_pseudo_label: bool = False  # 擬似ラベルを使用するか
-    pseudo_label_threshold: float = 0.85  # 信頼度閾値（類似度がこれ以上のサンプルを採用）
-    pseudo_label_iterations: int = 2  # 擬似ラベル学習のイテレーション数（0のとき通常学習のみ）
+    pseudo_label_threshold: float = (
+        0.85  # 信頼度閾値（類似度がこれ以上のサンプルを採用）
+    )
+    pseudo_label_iterations: int = 2
+    # ========================================
+    # Ensemble Settings
+    # ========================================
+    ensemble_mode: str = "concat"  # "concat" or "average"
+    ensemble_dirs: Optional[list] = field(
+        default_factory=lambda: []
+    )  # アンサンブル対象ディレクトリ
+    oof_source_dirs: Optional[list] = field(
+        default_factory=lambda: []
+    )  # OOF取得元（閾値最適化用）

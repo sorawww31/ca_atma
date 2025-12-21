@@ -142,14 +142,24 @@ def main(
         # 擬似ラベルモードか通常モードか
         if cfg.exp.use_pseudo_label:
             from src.trainer import pseudo_label_train_main
-            LOGGER.info("Starting pseudo-label training (includes iteration 0: normal training)...")
+
+            LOGGER.info(
+                "Starting pseudo-label training (includes iteration 0: normal training)..."
+            )
             pseudo_label_train_main(cfg, LOGGER)
         else:
             train_main(cfg, LOGGER)
     else:
         LOGGER.info("Only predict mode is enabled")
 
-    inference_main(cfg, LOGGER)
+    # Ensemble推論 or 通常推論
+    if cfg.exp.ensemble_dirs:
+        from src.predictor import ensemble_inference_main
+
+        LOGGER.info("Using ensemble inference mode")
+        ensemble_inference_main(cfg, LOGGER)
+    else:
+        inference_main(cfg, LOGGER)
 
 
 if __name__ == "__main__":

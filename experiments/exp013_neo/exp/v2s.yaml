@@ -1,0 +1,16 @@
+defaults:  
+  - default@_here_ # defaultの値を設定してから上書きする
+
+model_name: tf_efficientnetv2_s.in21k_ft_in1k
+
+epochs: 50
+use_multi_crop_val: true
+
+# Pseudo-labeling test
+use_pseudo_label: true
+pseudo_label_iterations: 1
+pseudo_label_threshold: 0.95
+
+seed: 2000
+batch_size: 64
+per_class_thresholds: [1.0, 0.77777778, 0.60606061, 0.85858586, 0.64646465, 0.68686869, 0.5959596, 0.68686869, 1.0, 0.74747475, 0.71717172]
