@@ -149,7 +149,13 @@ def main(
     else:
         LOGGER.info("Only predict mode is enabled")
 
-    inference_main(cfg, LOGGER)
+    # Ensemble推論 or 通常推論
+    if cfg.exp.ensemble_dirs:
+        from src.predictor import ensemble_inference_main
+        LOGGER.info("Using ensemble inference mode")
+        ensemble_inference_main(cfg, LOGGER)
+    else:
+        inference_main(cfg, LOGGER)
 
 
 if __name__ == "__main__":
